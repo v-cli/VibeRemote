@@ -1,0 +1,39 @@
+[package]
+name = "viberemote-core"
+version = "0.2.0-alpha.6"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+authors = ["v-cli"]
+repository = "https://github.com/v-cli/VibeRemote"
+include = ["/src/**", "/LICENSE", "/README.md"]
+description = "GUI-independent domain and storage for VibeRemote"
+
+[features]
+test-hooks = []
+
+[dependencies]
+base64 = "0.22"
+blake3 = "1"
+ignore = "0.4"
+unicode-normalization = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5"
+fs2 = "0.4"
+globset = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "1"
+toml = "0.8"
+uuid = { version = "1", features = ["v4"] }
+url = "2"
+wait-timeout = "0.2"
+walkdir = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+xattr = "1"
+libc = "0.2"
