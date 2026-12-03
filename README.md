@@ -27,6 +27,19 @@ This explicit command queries the public GitHub Releases list for `v-cli/VibeRem
 
 The channel comes from the installed Cargo version: stable excludes drafts and prereleases; preview can also discover prereleases. Versions are compared by SemVer precedence. In the Protocol 2.0 envelope, `data.status` is `updateAvailable`, `upToDate` (no newer eligible version), or `noEligibleRelease`. A failed check exits nonzero (`UPDATE_UNAVAILABLE` for network/service availability, `UPDATE_CHECK_FAILED` for unusable metadata). Discovery is not a promise that an asset exists for your platform. Use your original installation method to upgrade.
 
+## Portable package rehearsal (not a public release)
+
+The manually dispatched **VR portable rehearsal** workflow on official `main` builds Linux GNU x64 (`.tar.gz`, Ubuntu 22.04 runner) and Windows MSVC x64 (`.zip`, Windows Server 2022 runner; experimental local sync only). Both archives contain `vr`, `viberemote`, `LICENSE` and `README.md`. The workflow uploads `vr-portable-rehearsal` only after both signed-archive installation smoke tests pass. It neither creates a tag/Release nor provides automatic updates. Other platforms and older systems are not validated by this rehearsal.
+
+With Python 3.9+ and a current GitHub CLI on a trusted `PATH`, download the combined artifact from a successful official run. From a trusted checkout of the tools (not from the download), use the run's full `headSha` and independently known Cargo version:
+
+```sh
+python scripts/release.py verify ./download --rehearsal --version <version> --commit <run-head-sha>
+python scripts/release.py install-rehearsal ./download --version <version> --commit <run-head-sha> --into ./vr-pilot
+```
+
+Keep these values independent of the downloaded manifest. Verification may contact GitHub for trust material; no assets are fetched by the installer. It verifies the official Actions provenance and signed archive digest before extracting the native package into a **new** directory. It will not replace an existing installation, edit `PATH`, or migrate state. Invoke the installed entry by its path (`./vr-pilot/vr` or `.\vr-pilot\vr.exe`); uninstall by removing that directory only. Main-branch provenance is rejected by the default tag verification policy. Provenance is not OS code signing.
+
 ## Pair two existing directories
 
 ```sh

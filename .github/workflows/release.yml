@@ -1,0 +1,155 @@
+name: VR portable rehearsal
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: '1.100.0'
+
+jobs:
+  build:
+    if: github.repository == 'v-cli/VibeRemote' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Test package tools and build native archives (default features)
+        shell: bash
+        run: |
+          python -B -m unittest discover -s scripts -p 'test_release.py'
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
+          cargo build --locked --release --bins --target "$TARGET"
+          git diff --exit-code -- Cargo.lock
+          python -B scripts/release.py package "$TARGET"
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vr-unsigned-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  inventory:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: vr-unsigned-*
+          merge-multiple: true
+          path: dist
+      - id: metadata
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          version=$(python3 -B scripts/release.py version)
+          python3 -B scripts/release.py inventory --commit "$GITHUB_SHA"
+          (cd dist && sha256sum --check SHA256SUMS)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vr-inventory
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    needs: inventory
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # Separate privileged job: no checkout and no execution of product code.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vr-inventory
+          path: dist
+      - id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/release.json
+      - env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp -- "$BUNDLE" release.json.sigstore.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vr-attestation
+          path: release.json.sigstore.json
+          if-no-files-found: error
+          retention-days: 7
+
+  install-smoke:
+    needs: [inventory, attest]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.inventory.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vr-inventory
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vr-attestation
+          path: dist
+      - name: Reject formal tag policy, verify both archives and install the native candidate
+        shell: bash
+        run: |
+          args=(dist --version "$VERSION" --commit "$GITHUB_SHA")
+          if python -B scripts/release.py verify "${args[@]}"; then
+            echo 'Unexpected acceptance by tag policy' >&2
+            exit 1
+          fi
+          python -B scripts/release.py verify "${args[@]}" --rehearsal
+          python -B scripts/smoke_portable.py dist "$VERSION" "$GITHUB_SHA"
+
+  rehearsal-artifact:
+    needs: install-smoke
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vr-inventory
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vr-attestation
+          path: dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vr-portable-rehearsal
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
