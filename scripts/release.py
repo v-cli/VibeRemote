@@ -16,6 +16,7 @@ from pathlib import Path
 REPO = 'v-cli/VibeRemote'
 WORKFLOW = '.github/workflows/release.yml'
 MANAGED_WORKFLOW = '.github/workflows/managed-rehearsal.yml'
+FORMAL_WORKFLOW = '.github/workflows/managed-release.yml'
 MAIN = 'refs/heads/main'
 TARGETS = {
     'x86_64-unknown-linux-gnu': (('vr', 'viberemote'), '.tar.gz'),
@@ -146,7 +147,7 @@ def gh_cli():
 def verified_manifest(directory, ver, commit, rehearsal, stage, managed=False):
     validate_expected(ver, commit)
     ref = MAIN if rehearsal else f'refs/tags/v{ver}'
-    workflow = MANAGED_WORKFLOW if managed else WORKFLOW
+    workflow = (MANAGED_WORKFLOW if rehearsal else FORMAL_WORKFLOW) if managed else WORKFLOW
     raw = bounded_read(directory / 'release.json', 65536)
     subject = stage / 'release.json'
     bundle = stage / 'bundle.json'
@@ -217,11 +218,11 @@ def unpack(archive, stage, target, managed=False):
             require(not expected, 'incomplete tar inventory')
 
 
-def verify(directory, ver, commit, rehearsal=False, destination=None):
+def verify(directory, ver, commit, rehearsal=False, destination=None, managed=False):
     target = host_target() if destination is not None else None
     with tempfile.TemporaryDirectory(prefix='vr-portable-') as tmp:
         stage = Path(tmp)
-        assets = verified_manifest(directory, ver, commit, rehearsal, stage)
+        assets = verified_manifest(directory, ver, commit, rehearsal, stage, managed=managed)
         if destination is None:
             for entry in assets.values():
                 verified_archive(directory, stage, entry)
@@ -251,8 +252,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('version')
-    sub.add_parser('package').add_argument('target', choices=TARGETS)
-    sub.add_parser('inventory').add_argument('--commit', required=True)
+    package_args = sub.add_parser('package')
+    package_args.add_argument('target', choices=TARGETS)
+    package_args.add_argument('--managed', action='store_true')
+    inventory_args = sub.add_parser('inventory')
+    inventory_args.add_argument('--commit', required=True)
+    inventory_args.add_argument('--managed', action='store_true')
     for name in ('verify', 'install-rehearsal'):
         command = sub.add_parser(name)
         command.add_argument('directory', type=Path)
@@ -260,6 +265,7 @@ def main():
         command.add_argument('--commit', required=True, help='trusted full GitHub run head SHA')
         if name == 'verify':
             command.add_argument('--rehearsal', action='store_true', help='require main instead of tag provenance')
+            command.add_argument('--managed', action='store_true', help='verify the managed package matrix')
         else:
             command.add_argument('--into', type=Path, required=True, help='new directory in an existing parent you own')
     args = parser.parse_args()
@@ -267,11 +273,11 @@ def main():
         if args.command == 'version':
             print(version())
         elif args.command == 'package':
-            package(version(), args.target)
+            package(version(), args.target, args.managed)
         elif args.command == 'inventory':
-            inventory(version(), args.commit)
+            inventory(version(), args.commit, args.managed)
         elif args.command == 'verify':
-            verify(args.directory, args.version, args.commit, args.rehearsal)
+            verify(args.directory, args.version, args.commit, args.rehearsal, managed=args.managed)
         else:
             verify(args.directory, args.version, args.commit, True, args.into)
     except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as error:

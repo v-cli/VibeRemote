@@ -37,21 +37,21 @@ class ManagedTests(unittest.TestCase):
 
     def apply(self, action, new, old=None):
         running = self.root / 'versions' / old / self.bins[0] if old else None
-        return managed.apply(argparse.Namespace(root=self.root, action=action, version=new, running=running))
+        return managed.apply(argparse.Namespace(root=self.root, action=action, version=new, running=running, rehearsal=True))
 
     def test_failed_switch_preserves_both_entry_points(self):
         self.assertEqual(self.apply('install', self.first), self.first)
-        before = managed.record(self.root, self.target)
+        before = managed.record(self.root, self.target, True)
         with patch('managed.os.replace', side_effect=PermissionError('pointer busy')):
             with self.assertRaises(PermissionError):
                 self.apply('upgrade', self.second, self.first)
         self.assertEqual(managed.active(self.root), [self.first])
-        self.assertEqual(managed.record(self.root, self.target), before)
+        self.assertEqual(managed.record(self.root, self.target, True), before)
         # Retrying may reuse an identical staged generation; launcher bytes never change.
         self.assertEqual(self.apply('upgrade', self.second, self.first), self.second)
         self.assertEqual(self.apply('rollback', None, self.second), self.first)
         self.assertEqual(managed.active(self.root), [self.first])
-        self.assertEqual(managed.record(self.root, self.target), before)
+        self.assertEqual(managed.record(self.root, self.target, True), before)
 
     def test_new_root_normalizes_only_a_physical_parent(self):
         parent = self.root.parent / 'Long Managed Candidate Directory'

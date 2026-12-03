@@ -58,6 +58,7 @@ def smoke(bootstrap, base, next_dir, first, second, sha):
         update(bootstrap, '--install-root', root, *bundle(base, first), ok=False)
         assert snapshot() == initial
         a, b = [root / 'bin' / name for name in bins]
+        update(a, '--online', '--yes', ok=False, local_env=offline)
         update(a, *bundle(next_dir, second, '0' * 40), ok=False)
         damaged = temp / 'damaged'
         shutil.copytree(next_dir, damaged)

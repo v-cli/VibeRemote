@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import zipfile
 
+import online
 from release import (DOCS, TARGETS, bounded_read, digest, host_target, launcher_name,
                      require, unpack, verified_archive, verified_manifest)
 
@@ -64,15 +65,16 @@ def hashes(parent, names):
     return {name: digest(parent / name) for name in names}
 
 
-def record(root, target):
-    return dict(schema=1, product='vr', policy='rehearsal-main', root=str(root), target=target,
+def record(root, target, rehearsal):
+    policy = 'rehearsal-main' if rehearsal else 'official-tag'
+    return dict(schema=1, product='vr', policy=policy, root=str(root), target=target,
                 launchers=hashes(directory(root / 'bin'), TARGETS[target][0]))
 
 
-def check_receipt(root, target):
+def check_receipt(root, target, rehearsal):
     directory(root, private=True)
     directory(root / 'versions')
-    require(json.loads(bounded_read(root / 'receipt.json', 65536)) == record(root, target),
+    require(json.loads(bounded_read(root / 'receipt.json', 65536)) == record(root, target, rehearsal),
             'not this managed VR installation or launcher changed')
 
 
@@ -128,8 +130,17 @@ def smoke(path, version, target):
 
 
 def stage(a, temporary, target):
-    assets = verified_manifest(a.bundle, a.version, a.commit, True, temporary, managed=True)
-    archive = verified_archive(a.bundle, temporary, assets[target])
+    if a.action == 'online':
+        source = temporary / 'official'
+        source.mkdir()
+        base, commit = online.prepare(a.remote, a.version, target, precedence, a.current)
+        online.fetch_metadata(a.remote, base, source)
+        assets = verified_manifest(source, a.version, commit, False, temporary, managed=True)
+        online.fetch_archive(a.remote, base, source, assets[target])
+    else:
+        source = a.bundle
+        assets = verified_manifest(source, a.version, a.commit, a.rehearsal, temporary, managed=True)
+    archive = verified_archive(source, temporary, assets[target])
     dest = temporary / 'payload'
     dest.mkdir()
     unpack(archive, dest, target, managed=True)
@@ -156,7 +167,7 @@ def install(a, root, target):
             (root / 'update.lock').write_bytes(b'0')
             for name in TARGETS[target][0]:
                 shutil.copy2(dest / launcher_name(target), root / 'bin' / name)
-            (root / 'receipt.json').write_text(json.dumps(record(root, target)), encoding='utf-8')
+            (root / 'receipt.json').write_text(json.dumps(record(root, target, a.rehearsal)), encoding='utf-8')
             dest.rename(root / 'versions' / a.version)
             switch(root, [a.version])
         except OSError:
@@ -170,9 +181,9 @@ def apply(a):
     if a.action == 'install':
         install(a, root, target)
         return a.version
-    check_receipt(root, target)
+    check_receipt(root, target, a.rehearsal)
     with locked(root):
-        check_receipt(root, target)
+        check_receipt(root, target, a.rehearsal)
         versions = active(root)
         running = physical(a.running)
         require(running.name in TARGETS[target][0] and running.parent == root / 'versions' / versions[0],
@@ -185,6 +196,13 @@ def apply(a):
             smoke(root / 'versions' / previous, previous, target)
             switch(root, [previous])
             return previous
+        if a.action == 'online':
+            require(not a.rehearsal, 'online upgrade requires an official installation')
+            a.remote = online.Remote()
+            a.current = versions[0]
+            a.version, a.status = online.candidate(a.remote, a.current, precedence)
+            if a.version is None:
+                return a.current
         next_v = precedence(a.version)
         current = precedence(versions[0])
         require(next_v > current and (not current[3] or next_v[3]), 'upgrade needs a newer version on this channel')
@@ -201,19 +219,26 @@ def apply(a):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('install', 'upgrade', 'rollback'))
+    parser.add_argument('action', choices=('install', 'upgrade', 'rollback', 'online'))
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--running', type=Path)
     parser.add_argument('--bundle', type=Path)
     parser.add_argument('--version')
     parser.add_argument('--commit')
+    parser.add_argument('--rehearsal', action='store_true')
     a = parser.parse_args()
-    if a.action != 'rollback' and not (a.bundle and a.version and a.commit):
+    if a.action in ('install', 'upgrade') and not (a.bundle and a.version and a.commit):
         parser.error('missing signed bundle, version or commit')
     if a.action != 'install' and a.running is None:
         parser.error('not a managed executable')
     try:
-        print(apply(a))
+        version = apply(a)
+        result = dict(operation=a.action, activeVersion=version, rehearsal=a.rehearsal)
+        if a.action == 'online':
+            result.update(status=a.status, installed=a.status == 'upgraded')
+        print(json.dumps(result))
+    except online.Unavailable as err:
+        parser.exit(75, f'{err}\n')
     except (OSError, ValueError, KeyError, EOFError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as err:
         parser.exit(1, f'VR managed operation refused: {err}\n')
 
