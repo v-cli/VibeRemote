@@ -156,13 +156,22 @@ fn read_commands_and_capabilities_do_not_initialize_state() {
         vec!["pair", "list"],
         vec!["profile", "list"],
         vec!["status"],
-        vec!["sync", "plans"],
-        vec!["git", "plans"],
         vec!["doctor"],
         vec!["capabilities"],
         vec!["profile", "check", "default", "src/a.rs"],
     ] {
         f.run(&args, true);
+        assert!(!f.state.exists());
+    }
+    let sync_supported = cfg!(any(target_os = "linux", windows));
+    for (args, supported) in [
+        (["sync", "plans"], sync_supported),
+        (["git", "plans"], cfg!(target_os = "linux")),
+    ] {
+        let result = f.run(&args, supported);
+        if !supported {
+            assert_eq!(result["error"]["code"], "FEATURE_UNAVAILABLE");
+        }
         assert!(!f.state.exists());
     }
     let capabilities = f.run(&["capabilities"], true);
@@ -178,7 +187,6 @@ fn read_commands_and_capabilities_do_not_initialize_state() {
         update["argumentsSchema"]["properties"]["check"]["const"],
         true
     );
-    let sync_supported = cfg!(any(target_os = "linux", windows));
     for name in [
         "plan",
         "show",
