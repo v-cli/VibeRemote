@@ -40,6 +40,18 @@ python scripts/release.py install-rehearsal ./download --version <version> --com
 
 Keep these values independent of the downloaded manifest. Verification may contact GitHub for trust material; no assets are fetched by the installer. It verifies the official Actions provenance and signed archive digest before extracting the native package into a **new** directory. It will not replace an existing installation, edit `PATH`, or migrate state. Invoke the installed entry by its path (`./vr-pilot/vr` or `.\vr-pilot\vr.exe`); uninstall by removing that directory only. Main-branch provenance is rejected by the default tag verification policy. Provenance is not OS code signing.
 
+## Managed installation rehearsal: local upgrade and rollback
+
+This is separate from the portable rehearsal. It uses an explicit new, private local install root (on Windows, choose a local fixed drive under a directory writable only by you). Do not use a project, shared directory, or an existing Cargo/portable/system installation. Use a trusted VR binary containing the managed installer, Python 3.9+ on a trusted absolute `PATH`, and GitHub CLI (`gh`) for provenance verification. Only the official **VR managed rehearsal** workflow on `main` can supply these bundles. Obtain each expected `.pilot.N` version and full run commit independently of the download. For example, with a successful run and downloaded bundles in `base` and `next`:
+
+```sh
+vr update --install-root ./vr-managed --from ./base --to <first-version> --commit <run-head-sha> --rehearsal --yes
+./vr-managed/bin/vr update --from ./next --to <second-version> --commit <run-head-sha> --rehearsal --yes
+./vr-managed/bin/viberemote update --rollback --rehearsal --yes
+```
+
+On Windows, use the corresponding `bin\vr.exe` and `bin\viberemote.exe`. Both entries select the same active generation. Upgrades and rollback validate the installation and switch a single version record; they never replace running executables. Exiting processes may still use the older files; the rehearsal retains old generations. Rollback needs Python but not `gh` or a network. `--from` reads a local bundle but `gh` may contact GitHub for trust material. All commands support the Protocol 2.0 `--json` envelope. These mutation paths are not advertised in `capabilities` for automation; the listed `update` capability still means `--check` only. There is no production install/upgrade channel or background network access.
+
 ## Pair two existing directories
 
 ```sh

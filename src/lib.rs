@@ -1,5 +1,6 @@
 mod capabilities;
 mod cli;
+mod managed;
 mod protocol;
 mod update;
 
@@ -76,7 +77,8 @@ fn raw_request_id(args: &[OsString]) -> Option<String> {
 fn execute(cli: Cli) -> Result<Value> {
     match &cli.command {
         Commands::Capabilities => return Ok(capabilities::capabilities()),
-        Commands::Update { .. } => return update::check(),
+        Commands::Update(args) if args.check => return update::check(),
+        Commands::Update(args) => return managed::execute(args),
         Commands::Unsupported(args) => return Err(unsupported(args)),
         Commands::Git {
             command: GitCommand::Unsupported(args),

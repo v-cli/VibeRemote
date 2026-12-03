@@ -33,6 +33,21 @@ fn both_entries_require_explicit_check_and_offer_offline_help() {
         let value: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert!(value["data"]["help"].as_str().unwrap().contains("--check"));
     }
+    for args in [
+        vec!["--check", "--rollback", "--yes", "--rehearsal"],
+        vec!["--rollback", "--yes"],
+        vec!["--from", "missing"],
+    ] {
+        let out = cargo_bin_cmd!("vr")
+            .current_dir(root.path())
+            .args(["update", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["error"]["code"], "INVALID_ARGUMENT");
+    }
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     assert_eq!(
         fs::read_to_string(root.path().join("not-a-directory")).unwrap(),

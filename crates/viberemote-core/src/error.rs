@@ -28,6 +28,7 @@ pub enum ErrorCode {
     IdentityVerificationFailed,
     UpdateUnavailable,
     UpdateCheckFailed,
+    ManagedUpdateRefused,
 }
 
 #[derive(Debug, thiserror::Error, Serialize)]

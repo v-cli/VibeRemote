@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use std::{ffi::OsString, path::PathBuf};
 
 #[derive(Debug, Parser)]
@@ -64,12 +64,8 @@ pub struct Cli {
 pub enum Commands {
     /// Discover only the operations this build actually supports.
     Capabilities,
-    /// Check official releases without installing anything.
-    Update {
-        /// Query the public VibeRemote release listing (requires network).
-        #[arg(long, required = true)]
-        check: bool,
-    },
+    /// Check official releases or explicitly manage a local rehearsal installation.
+    Update(UpdateArgs),
     /// Start with a Private folder: review, initialize a separate Git workspace and pair it (Linux).
     Project {
         #[command(subcommand)]
@@ -106,6 +102,35 @@ pub enum Commands {
     },
     #[command(external_subcommand)]
     Unsupported(Vec<OsString>),
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("operation").required(true).args(["check", "from", "rollback"])))]
+pub struct UpdateArgs {
+    /// Query the public release listing (requires network; does not install).
+    #[arg(long)]
+    pub check: bool,
+    /// Use a local signed rehearsal bundle (provenance verification may contact GitHub).
+    #[arg(long, requires_all = ["to", "commit", "yes", "rehearsal"])]
+    pub from: Option<PathBuf>,
+    /// Expected Cargo version, independently obtained from the run.
+    #[arg(long, requires = "from")]
+    pub to: Option<String>,
+    /// Expected full official run commit, not read from the bundle.
+    #[arg(long, requires = "from")]
+    pub commit: Option<String>,
+    /// Install into a new private root instead of upgrading the active installation.
+    #[arg(long, requires = "from")]
+    pub install_root: Option<PathBuf>,
+    /// Switch back to the previous managed generation without network access.
+    #[arg(long, requires_all = ["yes", "rehearsal"])]
+    pub rollback: bool,
+    /// Explicitly accept the main-branch rehearsal signing policy.
+    #[arg(long, conflicts_with = "check")]
+    pub rehearsal: bool,
+    /// Explicitly approve local installation, upgrade or rollback.
+    #[arg(long, conflicts_with = "check")]
+    pub yes: bool,
 }
 
 #[derive(Debug, Subcommand)]

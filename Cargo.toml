@@ -11,7 +11,7 @@ authors = ["v-cli"]
 description = "CLI-first private/Git project pairing and controlled collaboration"
 license = "Apache-2.0"
 repository = "https://github.com/v-cli/VibeRemote"
-include = ["/src/**", "/tests/**", "/LICENSE", "/README.md", "/VERSION"]
+include = ["/src/**", "/tests/**", "/scripts/managed.py", "/scripts/release.py", "/LICENSE", "/README.md", "/VERSION"]
 default-run = "viberemote"
 
 [[bin]]

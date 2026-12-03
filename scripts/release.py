@@ -15,6 +15,7 @@ from pathlib import Path
 
 REPO = 'v-cli/VibeRemote'
 WORKFLOW = '.github/workflows/release.yml'
+MANAGED_WORKFLOW = '.github/workflows/managed-rehearsal.yml'
 MAIN = 'refs/heads/main'
 TARGETS = {
     'x86_64-unknown-linux-gnu': (('vr', 'viberemote'), '.tar.gz'),
@@ -31,7 +32,9 @@ def require(condition, message):
 
 
 def regular(path):
-    require(not path.is_symlink() and path.is_file(), f'expected a regular file: {path.name}')
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400,
+            f'expected a regular file: {path.name}')
     return path
 
 
@@ -54,14 +57,24 @@ def version():
     return pkg['version']
 
 
-def filename(ver, target):
-    return f'vr-{ver}-{target}{TARGETS[target][1]}'
+def launcher_name(target):
+    return 'vr-launcher.exe' if target.endswith('-msvc') else 'vr-launcher'
 
 
-def package(ver, target):
+def filename(ver, target, managed=False):
+    product = 'vr-managed' if managed else 'vr'
+    return f'{product}-{ver}-{target}{TARGETS[target][1]}'
+
+
+def package(ver, target, managed=False):
     require(host_target() == target, 'package on the native target')
     bins, ext = TARGETS[target]
     files = [Path('target', target, 'release', b) for b in bins] + list(map(Path, DOCS))
+    if managed:
+        launcher = files[0].with_name(launcher_name(target))
+        subprocess.run(['rustc', '--edition=2021', '-O', '--target', target, 'scripts/launcher.rs',
+                        '-o', str(launcher)], check=True)
+        files.append(launcher)
     for path in files:
         regular(path)
         require(0 < path.stat().st_size <= LIMIT, f'invalid input size: {path.name}')
@@ -69,7 +82,7 @@ def package(ver, target):
         out = subprocess.check_output([str(bin_path.resolve()), '--version'], text=True, timeout=10)
         require(out.strip() == f'viberemote {ver}', 'built binary version differs from Cargo')
     DIST.mkdir(exist_ok=True)
-    output = DIST / filename(ver, target)
+    output = DIST / filename(ver, target, managed)
     if ext == '.zip':
         with zipfile.ZipFile(output, 'x', zipfile.ZIP_DEFLATED) as archive:
             for path in files:
@@ -95,17 +108,19 @@ def digest(path):
     return sha.hexdigest()
 
 
-def inventory(ver, commit):
+def inventory(ver, commit, managed=False):
     validate_expected(ver, commit)
-    require(set(p.name for p in DIST.iterdir()) == {filename(ver, t) for t in TARGETS},
+    require(set(p.name for p in DIST.iterdir()) == {filename(ver, t, managed) for t in TARGETS},
             'dist does not contain exactly the expected target matrix')
     assets = {}
     for target, (bins, _) in TARGETS.items():
-        path = regular(DIST / filename(ver, target))
+        path = regular(DIST / filename(ver, target, managed))
         size = path.stat().st_size
         require(0 < size <= LIMIT, f'invalid archive size: {path.name}')
         assets[target] = dict(file=path.name, bins=list(bins), bytes=size, sha256=digest(path))
     manifest = dict(schema=1, product='vr', version=ver, tag=f'v{ver}', commit=commit, assets=assets)
+    if managed:
+        manifest['layout'] = 'managed-v1'
     (DIST / 'release.json').write_bytes((json.dumps(manifest, indent=2) + '\n').encode())
     (DIST / 'SHA256SUMS').write_bytes(''.join(
         f'{item["sha256"]}  {item["file"]}\n' for item in assets.values()).encode())
@@ -128,9 +143,10 @@ def gh_cli():
     raise ValueError('trusted GitHub CLI (gh) is required on PATH')
 
 
-def verified_manifest(directory, ver, commit, rehearsal, stage):
+def verified_manifest(directory, ver, commit, rehearsal, stage, managed=False):
     validate_expected(ver, commit)
     ref = MAIN if rehearsal else f'refs/tags/v{ver}'
+    workflow = MANAGED_WORKFLOW if managed else WORKFLOW
     raw = bounded_read(directory / 'release.json', 65536)
     subject = stage / 'release.json'
     bundle = stage / 'bundle.json'
@@ -138,19 +154,21 @@ def verified_manifest(directory, ver, commit, rehearsal, stage):
     bundle.write_bytes(bounded_read(directory / 'release.json.sigstore.json', 1024 * 1024))
     subprocess.run([str(gh_cli()), 'attestation', 'verify', str(subject), '--bundle', str(bundle),
                     '--repo', REPO, '--hostname', 'github.com', '--cert-identity',
-                    f'https://github.com/{REPO}/{WORKFLOW}@{ref}', '--source-ref', ref,
+                    f'https://github.com/{REPO}/{workflow}@{ref}', '--source-ref', ref,
                     '--source-digest', commit, '--deny-self-hosted-runners',
                     '--cert-oidc-issuer', 'https://token.actions.githubusercontent.com',
-                    '--predicate-type', 'https://slsa.dev/provenance/v1'], check=True, cwd=stage, timeout=90)
+                    '--predicate-type', 'https://slsa.dev/provenance/v1'], check=True, cwd=stage, timeout=90,
+                   stdout=subprocess.DEVNULL if managed else None)
     manifest = json.loads(raw)
     require(isinstance(manifest, dict) and type(manifest.get('schema')) is int and manifest['schema'] == 1
             and (manifest.get('product'), manifest.get('version'), manifest.get('tag'), manifest.get('commit'))
             == ('vr', ver, f'v{ver}', commit), 'signed manifest does not match expected VR release')
+    require(manifest.get('layout') == ('managed-v1' if managed else None), 'unexpected manifest layout')
     assets = manifest.get('assets')
     require(isinstance(assets, dict) and set(assets) == set(TARGETS), 'unexpected signed target matrix')
     for target, (bins, _) in TARGETS.items():
         entry = assets[target]
-        require(isinstance(entry, dict) and entry.get('file') == filename(ver, target)
+        require(isinstance(entry, dict) and entry.get('file') == filename(ver, target, managed)
                 and entry.get('bins') == list(bins) and type(entry.get('bytes')) is int
                 and 0 < entry['bytes'] <= LIMIT and isinstance(entry.get('sha256'), str)
                 and re.fullmatch('[0-9a-f]{64}', entry['sha256']), f'invalid signed asset: {target}')
@@ -166,12 +184,15 @@ def verified_archive(directory, stage, entry):
     return archive
 
 
-def unpack(archive, stage, target):
+def unpack(archive, stage, target, managed=False):
     bins, ext = TARGETS[target]
-    expected = set(bins + DOCS)
+    expected = set(bins + DOCS + ((launcher_name(target),) if managed else ()))
+    remaining = LIMIT
 
     def copy(name, size, stream):
-        require(0 < size <= LIMIT, f'invalid member size: {name}')
+        nonlocal remaining
+        require(0 < size <= remaining, f'invalid member size: {name}')
+        remaining -= size
         with stream, (stage / name).open('xb') as out:
             data = stream.read(size + 1)
             require(len(data) == size, f'invalid member length: {name}')
@@ -183,12 +204,13 @@ def unpack(archive, stage, target):
             require(len(infos) == len(expected) and {i.orig_filename for i in infos} == expected,
                     'unexpected ZIP inventory')
             for item in infos:
-                require(stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG), 'non-regular ZIP member')
+                require(stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
+                        and not item.external_attr & 0x400, 'non-regular ZIP member')
                 copy(item.filename, item.file_size, z.open(item))
     else:
         with tarfile.open(archive, 'r|gz') as tar:
             for item in tar:
-                require(item.name in expected and item.type in (tarfile.REGTYPE, tarfile.AREGTYPE),
+                require(item.name in expected and item.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not item.sparse,
                         'unexpected tar member')
                 expected.remove(item.name)
                 copy(item.name, item.size, tar.extractfile(item))
