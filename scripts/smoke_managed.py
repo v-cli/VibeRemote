@@ -19,7 +19,13 @@ def smoke(bootstrap, base, next_dir, first, second, sha):
         work.mkdir()
         state = work / 'state'
         env = dict(os.environ, VIBEREMOTE_HOME=str(state), VIBE_HOME=str(work / 'legacy'))
-        offline = dict(env, PATH=str(Path(sys.executable).resolve().parent))
+        python = Path(sys.executable).resolve()
+        python_only = python.parent
+        if os.name != 'nt':
+            python_only = temp / 'python only'
+            python_only.mkdir()
+            (python_only / 'python3').symlink_to(python)
+        offline = dict(env, PATH=str(python_only))
         # Rollback is exercised without gh available on PATH.
         assert shutil.which('gh', path=offline['PATH']) is None
 
