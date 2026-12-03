@@ -1,6 +1,7 @@
 """Offline coverage of the transaction bookkeeping, including failed pointer replacement."""
 import argparse
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,6 +52,24 @@ class ManagedTests(unittest.TestCase):
         self.assertEqual(self.apply('rollback', None, self.second), self.first)
         self.assertEqual(managed.active(self.root), [self.first])
         self.assertEqual(managed.record(self.root, self.target), before)
+
+    def test_new_root_normalizes_only_a_physical_parent(self):
+        parent = self.root.parent / 'Long Managed Candidate Directory'
+        parent.mkdir()
+        child = parent / 'not-created'
+        self.assertEqual(managed.physical(child), child)
+        self.assertFalse(child.exists())
+        if os.name == 'nt':
+            import ctypes
+            short = ctypes.create_unicode_buffer(1024)
+            size = ctypes.windll.kernel32.GetShortPathNameW(str(parent), short, len(short))
+            if 0 < size < len(short):
+                self.assertEqual(managed.physical(Path(short.value) / child.name), child)
+        else:
+            link = self.root.parent / 'link'
+            link.symlink_to(parent, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'links and reparse points'):
+                managed.physical(link / child.name)
 
     def test_lock_and_altered_launchers_do_not_advance(self):
         self.apply('install', self.first)
