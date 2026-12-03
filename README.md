@@ -14,7 +14,18 @@ vr capabilities
 vr doctor
 ```
 
-From source, `cargo build --locked` builds `vr` and `viberemote`; it does not install them. Run `cargo test --locked` for the default tests. On Windows, run `cargo test --locked --test windows_sync --features test-hooks` for local sync coverage. Do not distribute builds with `test-hooks` enabled.
+From a standalone checkout, `cargo build --release --locked --bins` builds `vr` and `viberemote` using the in-repository core; it neither installs them nor needs a checkout of another project. Run `cargo test --workspace --locked` for the default tests. On Windows, run `cargo test --locked --target-dir target/test-hooks --test windows_sync --features test-hooks` for experimental local sync coverage. Keep distributable builds on default features.
+
+## Check for a new VR release
+
+```sh
+vr update --check
+viberemote update --check --json
+```
+
+This explicit command queries the public GitHub Releases list for `v-cli/VibeRemote` over HTTPS without using Git/`gh` credentials, a proxy, mirrors, or redirects. It needs no project, Git installation, or VR state. It does not download release assets, verify a release signature, install files, or save a cache. There is no background check; bare `vr update` is an argument error.
+
+The channel comes from the installed Cargo version: stable excludes drafts and prereleases; preview can also discover prereleases. Versions are compared by SemVer precedence. In the Protocol 2.0 envelope, `data.status` is `updateAvailable`, `upToDate` (no newer eligible version), or `noEligibleRelease`. A failed check exits nonzero (`UPDATE_UNAVAILABLE` for network/service availability, `UPDATE_CHECK_FAILED` for unusable metadata). Discovery is not a promise that an asset exists for your platform. Use your original installation method to upgrade.
 
 ## Pair two existing directories
 
