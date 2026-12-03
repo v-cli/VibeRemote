@@ -24,12 +24,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
+      REF_PROTECTED: ${{ github.ref_protected }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
       - shell: bash
         run: |
+          if [[ "$REF_PROTECTED" != true ]]; then
+            echo 'Formal VR candidates require protected version tags' >&2
+            exit 1
+          fi
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
           version=$(python -B scripts/release.py version)
           test "$GITHUB_REF" = "refs/tags/v$version"
