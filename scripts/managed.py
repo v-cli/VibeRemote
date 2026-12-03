@@ -30,12 +30,21 @@ def precedence(version):
 def physical(path):
     if os.name == 'nt' and re.match(r'^\\\\\?\\[A-Za-z]:\\', str(path)):
         path = Path(str(path)[4:])
-    require(path.is_absolute() and path.resolve() == path, 'expected absolute physical local path')
+    require(path.is_absolute() and '..' not in path.parts, 'expected absolute physical local path')
     if os.name == 'nt':
         import ctypes
         require(re.fullmatch(r'[A-Za-z]:', path.drive) and ctypes.windll.kernel32.GetDriveTypeW(path.anchor) == 3,
                 'expected a local fixed drive')
-    return path
+    # A valid Windows path may contain 8.3 directory names. Check every existing
+    # component for links before normalizing those names for receipt comparison.
+    for part in (*reversed(path.parents), path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            break
+        require(not stat.S_ISLNK(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400,
+                'links and reparse points are not allowed in the managed path')
+    return path.resolve()
 
 
 def directory(path, private=False):
