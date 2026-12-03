@@ -16,12 +16,15 @@ pub fn capabilities() -> Value {
             "argumentsSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}
         })
     };
+    let mut update = command("update", true, json!({"check":{"const":true}}), &["check"]);
+    update["requiresNetwork"] = json!(true);
     let mut result = json!({
         "protocolVersion":protocol::VERSION,"tool":"vr","toolVersion":protocol::TOOL_VERSION,
         "stateSchemaVersion":1,
         "implementationStage":"git-collaboration-alpha",
         "commands":[
             command("capabilities",true,json!({}),&[]),
+            update,
             command("pair.add",false,json!({"name":string(),"private":string(),"git":string(),"profile":string()}),&["name","private","git"]),
             command("pair.list",true,json!({}),&[]),
             command("pair.show",true,json!({"pair":string()}),&["pair"]),

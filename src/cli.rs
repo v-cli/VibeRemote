@@ -64,6 +64,12 @@ pub struct Cli {
 pub enum Commands {
     /// Discover only the operations this build actually supports.
     Capabilities,
+    /// Check official releases without installing anything.
+    Update {
+        /// Query the public VibeRemote release listing (requires network).
+        #[arg(long, required = true)]
+        check: bool,
+    },
     /// Start with a Private folder: review, initialize a separate Git workspace and pair it (Linux).
     Project {
         #[command(subcommand)]

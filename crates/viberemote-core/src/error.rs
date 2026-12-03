@@ -26,6 +26,8 @@ pub enum ErrorCode {
     RecoveryConflict,
     BaselineResetRequired,
     IdentityVerificationFailed,
+    UpdateUnavailable,
+    UpdateCheckFailed,
 }
 
 #[derive(Debug, thiserror::Error, Serialize)]
@@ -44,7 +46,10 @@ impl Error {
             code,
             message: message.into(),
             details: None,
-            retryable: matches!(code, ErrorCode::StateBusy | ErrorCode::Timeout),
+            retryable: matches!(
+                code,
+                ErrorCode::StateBusy | ErrorCode::Timeout | ErrorCode::UpdateUnavailable
+            ),
         }
     }
 

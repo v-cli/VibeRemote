@@ -156,8 +156,6 @@ fn read_commands_and_capabilities_do_not_initialize_state() {
         vec!["pair", "list"],
         vec!["profile", "list"],
         vec!["status"],
-        vec!["sync", "plans"],
-        vec!["git", "plans"],
         vec!["doctor"],
         vec!["capabilities"],
         vec!["profile", "check", "default", "src/a.rs"],
@@ -165,10 +163,30 @@ fn read_commands_and_capabilities_do_not_initialize_state() {
         f.run(&args, true);
         assert!(!f.state.exists());
     }
+    let sync_supported = cfg!(any(target_os = "linux", windows));
+    for (args, supported) in [
+        (["sync", "plans"], sync_supported),
+        (["git", "plans"], cfg!(target_os = "linux")),
+    ] {
+        let result = f.run(&args, supported);
+        if !supported {
+            assert_eq!(result["error"]["code"], "FEATURE_UNAVAILABLE");
+        }
+        assert!(!f.state.exists());
+    }
     let capabilities = f.run(&["capabilities"], true);
     let commands = capabilities["data"]["commands"].as_array().unwrap();
     assert!(commands.iter().any(|c| c["name"] == "pair.add"));
-    let sync_supported = cfg!(any(target_os = "linux", windows));
+    let update = commands.iter().find(|c| c["name"] == "update").unwrap();
+    assert_eq!(update["readOnly"], true);
+    assert_eq!(update["requiresNetwork"], true);
+    assert_eq!(update["requiresProject"], false);
+    assert_eq!(update["requiresIdentity"], false);
+    assert_eq!(update["argumentsSchema"]["required"], json!(["check"]));
+    assert_eq!(
+        update["argumentsSchema"]["properties"]["check"]["const"],
+        true
+    );
     for name in [
         "plan",
         "show",

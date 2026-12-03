@@ -1,0 +1,41 @@
+name: Standalone CLI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  locked:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            suffix: ''
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            suffix: '.exe'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Test and build locked default features
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --target ${{ matrix.target }}
+          cargo +1.100.0 test --workspace --locked --release --target ${{ matrix.target }}
+          cargo +1.100.0 build --locked --release --bins --target ${{ matrix.target }}
+          for bin in vr viberemote; do
+            "target/${{ matrix.target }}/release/$bin${{ matrix.suffix }}" --version
+          done
+      - name: Test experimental Windows sync separately (not a distributable build)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: >-
+          cargo +1.100.0 test --locked --release --target ${{ matrix.target }}
+          --target-dir target/test-hooks --test windows_sync --features test-hooks
+      - run: git diff --exit-code -- Cargo.lock

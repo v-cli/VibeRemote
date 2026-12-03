@@ -126,6 +126,27 @@ fn write_identity_list(out: &mut impl Write, identities: &[Value], online: bool)
 
 /// Summaries are for people only; --json always retains the full stable envelope.
 fn write_summary(out: &mut impl Write, value: &Value) -> io::Result<bool> {
+    if value["source"] == "github" && value["installed"] == false {
+        let current = safe_label(&value["current"]);
+        let channel = safe_label(&value["channel"]);
+        match value["status"].as_str() {
+            Some("updateAvailable") => writeln!(
+                out,
+                "New official VR release: {} (installed: {current}, channel: {channel}). Nothing was installed.",
+                safe_label(&value["latest"])
+            )?,
+            Some("noEligibleRelease") => writeln!(
+                out,
+                "No official VR releases found for the {channel} channel (installed: {current})."
+            )?,
+            Some("upToDate") => writeln!(
+                out,
+                "No newer official VR release (installed: {current}, channel: {channel})."
+            )?,
+            _ => return Ok(false),
+        }
+        return Ok(true);
+    }
     if let Some(identities) = value.get("identities").and_then(Value::as_array) {
         write_identity_list(out, identities, value["onlineRequested"] == true)?;
         return Ok(true);
