@@ -1,0 +1,161 @@
+name: VR official managed release candidate
+on:
+  push:
+    tags: ['v*']
+
+# This workflow never publishes a release. Maintainers must protect the version tags.
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: '1.100.0'
+
+jobs:
+  build:
+    if: github.repository == 'v-cli/VibeRemote' && github.ref_type == 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
+          version=$(python -B scripts/release.py version)
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+          python -B -m unittest discover -s scripts -p 'test_*.py'
+          cargo test --locked --release --workspace --target "$TARGET"
+          cargo build --locked --release --bins --target "$TARGET"
+          python -B scripts/release.py package "$TARGET" --managed
+          git diff --exit-code -- Cargo.lock
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: >-
+          cargo test --locked --release --target "$TARGET" --target-dir target/test-hooks
+          --test windows_sync --features test-hooks
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: managed-unsigned-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  inventory:
+    needs: build
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: managed-unsigned-*
+          merge-multiple: true
+          path: dist
+      - id: metadata
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          version=$(python3 -B scripts/release.py version)
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          python3 -B scripts/release.py inventory --commit "$GITHUB_SHA" --managed
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: formal-inventory
+          path: dist/*
+          if-no-files-found: error
+
+  attest:
+    needs: inventory
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # No source checkout or product code in the signing job.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: formal-inventory
+          path: dist
+      - id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/release.json
+      - env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp -- "$BUNDLE" release.json.sigstore.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: formal-attestation
+          path: release.json.sigstore.json
+          if-no-files-found: error
+
+  smoke:
+    needs: [inventory, attest]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            suffix: ''
+          - os: windows-2022
+            suffix: '.exe'
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.inventory.outputs.version }}
+      SUFFIX: ${{ matrix.suffix }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: formal-inventory
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: formal-attestation
+          path: dist
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --locked --bin vr
+          python -B scripts/release.py verify dist --managed --version "$VERSION" --commit "$GITHUB_SHA"
+          root="$PWD/formal-smoke"
+          "target/debug/vr$SUFFIX" update --json --install-root "$root" --from dist --to "$VERSION" --commit "$GITHUB_SHA" --yes
+          for bin in vr viberemote; do
+            test "$("$root/bin/$bin$SUFFIX" --version | tr -d '\r')" = "viberemote $VERSION"
+          done
+
+  candidate:
+    needs: smoke
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: formal-inventory
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: formal-attestation
+          path: dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vr-official-managed-candidate
+          path: dist/*
+          if-no-files-found: error

@@ -142,4 +142,8 @@ jobs:
           cargo build --locked --bin vr
           first=$(python -B scripts/managed_build.py version 1)
           second=$(python -B scripts/managed_build.py version 2)
+          if python -B scripts/release.py verify base --managed --version "$first" --commit "$GITHUB_SHA"; then
+            echo 'A main rehearsal signature incorrectly satisfied the formal managed tag policy' >&2
+            exit 1
+          fi
           python -B scripts/smoke_managed.py "target/debug/$BOOTSTRAP" base next "$first" "$second" "$GITHUB_SHA"

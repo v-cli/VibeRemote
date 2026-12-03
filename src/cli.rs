@@ -64,7 +64,7 @@ pub struct Cli {
 pub enum Commands {
     /// Discover only the operations this build actually supports.
     Capabilities,
-    /// Check official releases or explicitly manage a local rehearsal installation.
+    /// Check official releases or explicitly manage a signed installation.
     Update(UpdateArgs),
     /// Start with a Private folder: review, initialize a separate Git workspace and pair it (Linux).
     Project {
@@ -105,13 +105,13 @@ pub enum Commands {
 }
 
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("operation").required(true).args(["check", "from", "rollback"])))]
+#[command(group(ArgGroup::new("operation").required(true).args(["check", "from", "rollback", "online"])))]
 pub struct UpdateArgs {
     /// Query the public release listing (requires network; does not install).
     #[arg(long)]
     pub check: bool,
-    /// Use a local signed rehearsal bundle (provenance verification may contact GitHub).
-    #[arg(long, requires_all = ["to", "commit", "yes", "rehearsal"])]
+    /// Use a local signed bundle (provenance verification may contact GitHub).
+    #[arg(long, requires_all = ["to", "commit", "yes"])]
     pub from: Option<PathBuf>,
     /// Expected Cargo version, independently obtained from the run.
     #[arg(long, requires = "from")]
@@ -123,10 +123,13 @@ pub struct UpdateArgs {
     #[arg(long, requires = "from")]
     pub install_root: Option<PathBuf>,
     /// Switch back to the previous managed generation without network access.
-    #[arg(long, requires_all = ["yes", "rehearsal"])]
+    #[arg(long, requires = "yes")]
     pub rollback: bool,
+    /// Check, verify and install a newer release from the official GitHub repository.
+    #[arg(long, requires = "yes")]
+    pub online: bool,
     /// Explicitly accept the main-branch rehearsal signing policy.
-    #[arg(long, conflicts_with = "check")]
+    #[arg(long, conflicts_with_all = ["check", "online"])]
     pub rehearsal: bool,
     /// Explicitly approve local installation, upgrade or rollback.
     #[arg(long, conflicts_with = "check")]

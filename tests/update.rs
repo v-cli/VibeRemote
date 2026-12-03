@@ -35,7 +35,9 @@ fn both_entries_require_explicit_check_and_offer_offline_help() {
     }
     for args in [
         vec!["--check", "--rollback", "--yes", "--rehearsal"],
-        vec!["--rollback", "--yes"],
+        vec!["--rollback"],
+        vec!["--online"],
+        vec!["--online", "--yes", "--rehearsal"],
         vec!["--from", "missing"],
     ] {
         let out = cargo_bin_cmd!("vr")

@@ -23,7 +23,7 @@ vr update --check
 viberemote update --check --json
 ```
 
-This explicit command queries the public GitHub Releases list for `v-cli/VibeRemote` over HTTPS without using Git/`gh` credentials, a proxy, mirrors, or redirects. It needs no project, Git installation, or VR state. It does not download release assets, verify a release signature, install files, or save a cache. There is no background check; bare `vr update` is an argument error.
+This explicit check queries the public GitHub Releases list for `v-cli/VibeRemote` over HTTPS without using Git/`gh` credentials, a proxy, mirrors, or redirects. It needs no project, Git installation, or VR state. It does not download release assets, verify a release signature, install files, or save a cache. There is no background check; bare `vr update` is an argument error.
 
 The channel comes from the installed Cargo version: stable excludes drafts and prereleases; preview can also discover prereleases. Versions are compared by SemVer precedence. In the Protocol 2.0 envelope, `data.status` is `updateAvailable`, `upToDate` (no newer eligible version), or `noEligibleRelease`. A failed check exits nonzero (`UPDATE_UNAVAILABLE` for network/service availability, `UPDATE_CHECK_FAILED` for unusable metadata). Discovery is not a promise that an asset exists for your platform. Use your original installation method to upgrade.
 
@@ -50,7 +50,15 @@ vr update --install-root ./vr-managed --from ./base --to <first-version> --commi
 ./vr-managed/bin/viberemote update --rollback --rehearsal --yes
 ```
 
-On Windows, use the corresponding `bin\vr.exe` and `bin\viberemote.exe`. Both entries select the same active generation. Upgrades and rollback validate the installation and switch a single version record; they never replace running executables. Exiting processes may still use the older files; the rehearsal retains old generations. Rollback needs Python but not `gh` or a network. `--from` reads a local bundle but `gh` may contact GitHub for trust material. All commands support the Protocol 2.0 `--json` envelope. These mutation paths are not advertised in `capabilities` for automation; the listed `update` capability still means `--check` only. There is no production install/upgrade channel or background network access.
+On Windows, use the corresponding `bin\vr.exe` and `bin\viberemote.exe`. Both entries select the same active generation. Upgrades and rollback validate the installation and switch a single version record; they never replace running executables. Exiting processes may still use the older files; the rehearsal retains old generations. Rollback needs Python but not `gh` or a network. `--from` reads a local bundle but `gh` may contact GitHub for trust material. All commands support the Protocol 2.0 `--json` envelope. These mutation paths are not advertised in `capabilities` for automation; the listed `update` capability still means `--check` only.
+
+## Official managed releases (publication not yet enabled)
+
+When official signed artifacts become available, use the same `--install-root` command above **without** `--rehearsal`, taking the expected version and full commit from the trusted official tag. This creates a separate official installation; it never takes over a rehearsal, portable, Cargo, or system installation. Use `vr update --online --yes` (optionally `--json`) from that installation for an explicitly authorized upgrade; use `vr update --rollback --yes` for an offline rollback. If no newer eligible release exists, online update succeeds without replacing anything. Stable excludes prereleases.
+
+Online update anonymously checks only the official repository, resolves the selected tag to its commit, and verifies the signed `release.json` against that tag, commit, and the official `managed-release.yml` workflow. Only then does it fetch the native archive and check its signed size and SHA-256 before switching generations. Proofs from `main`, prereleases on the stable channel, and other installation methods do not acquire upgrade authority. No mirrors or background checks are supported; the archive download may redirect once to GitHub's official asset CDN.
+
+For maintainers: protect `v*` tags, require `v<Cargo version>`, and review both per-target native smoke results before manually publishing the entire verified `vr-official-managed-candidate` artifact to that same tag. Never overwrite same-version assets; keep `release.json` and its attestation together. The tag workflow does not create or publish a Release. No formal tag-to-tag online upgrade has been validated yet.
 
 ## Pair two existing directories
 
