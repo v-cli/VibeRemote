@@ -2,14 +2,14 @@
 
 VibeRemote pairs an existing private project directory with a separate Git working tree. It supports reviewed file synchronization and controlled Git collaboration without treating the Git repository as a full private backup.
 
-**Status: `0.2.0-alpha.6`.** Linux supports local sync and controlled Git operations. Windows supports experimental local sync only. macOS is not supported for these writes. Deletion propagation and signed commits are not supported. GitHub.com HTTPS account routing is implemented on Linux; isolated tests do not establish real-account or production readiness.
+**Status: `0.2.0-alpha.7`.** Linux supports local sync and controlled Git operations. Windows supports experimental local sync only. macOS is not supported for these writes. Deletion propagation and signed commits are not supported. GitHub.com HTTPS account routing is implemented on Linux; isolated tests do not establish real-account or production readiness.
 
 ## Install and test
 
 Use Rust 1.90 or later and install system Git. Once this version is published:
 
 ```sh
-cargo install viberemote --version 0.2.0-alpha.6 --locked
+cargo install viberemote --version 0.2.0-alpha.7 --locked
 vr capabilities
 vr doctor
 ```
