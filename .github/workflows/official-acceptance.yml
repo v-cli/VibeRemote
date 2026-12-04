@@ -1,0 +1,50 @@
+name: VR public release acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Baseline published preview SemVer
+        required: true
+        type: string
+      base_commit:
+        description: Trusted full baseline tag commit
+        required: true
+        type: string
+      next:
+        description: New published preview SemVer (empty for baseline-only acceptance)
+        required: false
+        type: string
+      next_commit:
+        description: Trusted full new tag commit (empty for baseline-only acceptance)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.repository == 'v-cli/VibeRemote' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Validate public signed packages in a new local root
+        shell: bash
+        env:
+          BASE: ${{ inputs.base }}
+          BASE_COMMIT: ${{ inputs.base_commit }}
+          NEXT: ${{ inputs.next }}
+          NEXT_COMMIT: ${{ inputs.next_commit }}
+          GH_TOKEN: ${{ github.token }} # gh provenance verification only; asset requests stay anonymous
+        run: |
+          args=(--base "$BASE" --base-commit "$BASE_COMMIT")
+          if [[ -n "$NEXT" || -n "$NEXT_COMMIT" ]]; then
+            args+=(--next "$NEXT" --next-commit "$NEXT_COMMIT")
+          fi
+          python -B scripts/smoke_official.py "${args[@]}"
