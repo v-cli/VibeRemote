@@ -98,7 +98,7 @@ def smoke(base, next_version, base_commit, next_commit):
             assert (root / 'active').read_bytes() == start
         assert launchers == {n: release.digest(root / 'bin' / n) for n in bins}
         assert list(work.iterdir()) == [], 'unexpected business state'
-    print(f'{target}: {base}' + (f' → {next_version} → {base}' if next_version else ' baseline accepted'))
+    print(f'{target}: {base}' + (f' -> {next_version} -> {base}' if next_version else ' baseline accepted'))
 
 
 if __name__ == '__main__':
