@@ -22,7 +22,11 @@ def smoke(base, next_version, base_commit, next_commit):
             continue
         release.validate_expected(version, commit)
         row = remote.api('/releases/tags/v' + version)
-        assert row['tag_name'] == 'v' + version and row['draft'] is False and row['prerelease'] is True
+        assert row['tag_name'] == 'v' + version and row['draft'] is False
+        # The installed base may have the GitHub Latest badge (alpha.7).
+        # A new preview candidate must still be published as a Pre-release.
+        if version == next_version:
+            assert row['prerelease'] is True
         assert online.commit_for(remote, 'v' + version) == commit
     with tempfile.TemporaryDirectory(prefix='vr official acceptance ') as tmp:
         temp = Path(tmp).resolve()

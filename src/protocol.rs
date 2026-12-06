@@ -126,27 +126,6 @@ fn write_identity_list(out: &mut impl Write, identities: &[Value], online: bool)
 
 /// Summaries are for people only; --json always retains the full stable envelope.
 fn write_summary(out: &mut impl Write, value: &Value) -> io::Result<bool> {
-    if value["source"] == "github" && value["installed"] == false {
-        let current = safe_label(&value["current"]);
-        let channel = safe_label(&value["channel"]);
-        match value["status"].as_str() {
-            Some("updateAvailable") => writeln!(
-                out,
-                "New official VR release: {} (installed: {current}, channel: {channel}). Nothing was installed.",
-                safe_label(&value["latest"])
-            )?,
-            Some("noEligibleRelease") => writeln!(
-                out,
-                "No official VR releases found for the {channel} channel (installed: {current})."
-            )?,
-            Some("upToDate") => writeln!(
-                out,
-                "No newer official VR release (installed: {current}, channel: {channel})."
-            )?,
-            _ => return Ok(false),
-        }
-        return Ok(true);
-    }
     if let Some(identities) = value.get("identities").and_then(Value::as_array) {
         write_identity_list(out, identities, value["onlineRequested"] == true)?;
         return Ok(true);
@@ -231,6 +210,22 @@ fn write_summary(out: &mut impl Write, value: &Value) -> io::Result<bool> {
         return Ok(true);
     }
     Ok(false)
+}
+
+pub(super) fn emit_check(
+    json_mode: bool,
+    request_id: &str,
+    result: Result<crate::update::CheckReport, Error>,
+) -> io::Result<()> {
+    match result {
+        Ok(report) if !json_mode => {
+            let mut out = io::stdout().lock();
+            serde_json::to_writer_pretty(&mut out, &report)?;
+            writeln!(out)
+        }
+        Ok(report) => emit(true, request_id, &Ok(serde_json::to_value(report)?)),
+        Err(error) => emit(json_mode, request_id, &Err(error)),
+    }
 }
 
 pub fn emit(json_mode: bool, request_id: &str, result: &Result<Value, Error>) -> io::Result<()> {
