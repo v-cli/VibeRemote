@@ -31,6 +31,11 @@ pub fn main_entry() {
         Cli::try_parse_from(&args)
     };
     let result = match parsed {
+        Ok(cli) if matches!(&cli.command, Commands::Update(args) if args.check) => {
+            let result = update::check();
+            let failed = result.is_err();
+            return finish(protocol::emit_check(json_mode, &request_id, result), failed);
+        }
         Ok(cli) => execute(cli),
         Err(error)
             if matches!(
@@ -50,8 +55,14 @@ pub fn main_entry() {
             "Invalid command-line arguments; run `vr --help` or `<command> --help` (Protocol 2.0)",
         )),
     };
-    let failed = result.is_err();
-    if let Err(error) = protocol::emit(json_mode, &request_id, &result) {
+    finish(
+        protocol::emit(json_mode, &request_id, &result),
+        result.is_err(),
+    );
+}
+
+fn finish(output: std::io::Result<()>, failed: bool) {
+    if let Err(error) = output {
         if error.kind() != std::io::ErrorKind::BrokenPipe {
             eprintln!("vr: failed to write output");
         }
@@ -77,7 +88,6 @@ fn raw_request_id(args: &[OsString]) -> Option<String> {
 fn execute(cli: Cli) -> Result<Value> {
     match &cli.command {
         Commands::Capabilities => return Ok(capabilities::capabilities()),
-        Commands::Update(args) if args.check => return update::check(),
         Commands::Update(args) => return managed::execute(args),
         Commands::Unsupported(args) => return Err(unsupported(args)),
         Commands::Git {
