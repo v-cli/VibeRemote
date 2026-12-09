@@ -627,8 +627,10 @@ fn bare_init_shows_setup_help_without_resolving_state() {
         assert_eq!(json["ok"], true);
         assert_eq!(json["data"]["help"].as_str().unwrap(), plain);
     }
+    assert!(plain.lines().any(|line| {
+        line.starts_with("Usage: vr init ") || line.starts_with("Usage: vr.exe init ")
+    }));
     for text in [
-        "Usage: vr init",
         "--private",
         "--git",
         "--yes",
