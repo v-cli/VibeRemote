@@ -30,6 +30,18 @@ pub fn main_entry() {
     } else {
         Cli::try_parse_from(&args)
     };
+    // A successfully parsed init with no project arguments is a help request.
+    // Reuse Clap's explicit help path; global flags don't count as project input.
+    let parsed = match parsed {
+        Ok(cli) if matches!(&cli.command, Commands::Init(args) if args.name.is_none()) => {
+            Cli::try_parse_from([
+                args[0].clone(),
+                OsString::from("init"),
+                OsString::from("--help"),
+            ])
+        }
+        other => other,
+    };
     let result = match parsed {
         Ok(cli) if matches!(&cli.command, Commands::Update(args) if args.check) => {
             let result = update::check();
@@ -113,15 +125,21 @@ fn execute(cli: Cli) -> Result<Value> {
     }
     let service = Service::new(cli.state_dir.as_deref())?;
     match cli.command {
-        Commands::Project { command } => match command {
-            ProjectCommand::Init {
-                name,
-                private,
-                git,
-                profile,
-                yes,
-            } => service.init_project(&name, &private, &git, &profile, yes),
-        },
+        Commands::Init(args)
+        | Commands::Project {
+            command: ProjectCommand::Init(args),
+        } => {
+            let (Some(name), Some(private), Some(git)) = (args.name, args.private, args.git) else {
+                return Err(Error::invalid("Expected a pair name, --private and --git"));
+            };
+            service.init_project(
+                &name,
+                &private,
+                &git,
+                args.profile.as_deref().unwrap_or("default"),
+                args.yes,
+            )
+        }
         Commands::Pair { command } => match command {
             PairCommand::Add {
                 name,
@@ -386,10 +404,7 @@ fn legacy_path_sync(args: &[OsString]) -> bool {
 
 fn unsupported(args: &[OsString]) -> Error {
     let command = args.first().and_then(|s| s.to_str()).unwrap_or("");
-    if [
-        "init", "push", "pull", "remote", "log", "watch", "auth", "repair",
-    ]
-    .contains(&command)
+    if ["push", "pull", "remote", "log", "watch", "auth", "repair"].contains(&command)
         || (command == "sync"
             && args
                 .iter()

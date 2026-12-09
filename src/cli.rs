@@ -66,6 +66,11 @@ pub enum Commands {
     Capabilities,
     /// Check official releases or explicitly manage a signed installation.
     Update(UpdateArgs),
+    /// Set up a Private/Git pair (Linux). Without arguments, show setup help.
+    #[command(
+        after_help = "Preview: vr init my-app --private ~/Private/my-app --git ~/Git/my-app\nApply: repeat the reviewed command with --yes. The Git destination must not exist.\nExisting Git worktree: use vr pair add --help instead.\nAfter setup: vr sync plan my-app --direction private-to-git --preview\nInitialization does not copy files, commit, or create a GitHub repository."
+    )]
+    Init(ProjectInitArgs),
     /// Start with a Private folder: review, initialize a separate Git workspace and pair it (Linux).
     Project {
         #[command(subcommand)]
@@ -139,18 +144,27 @@ pub struct UpdateArgs {
 #[derive(Debug, Subcommand)]
 pub enum ProjectCommand {
     /// Preview without writing, or initialize a new Git root and pair it with an existing Private root.
-    Init {
-        name: String,
-        #[arg(long)]
-        private: PathBuf,
-        #[arg(long)]
-        git: PathBuf,
-        #[arg(long, default_value = "default")]
-        profile: String,
-        /// Explicitly approve creating the Git root and saving the pair; omitted means preview.
-        #[arg(long)]
-        yes: bool,
-    },
+    #[command(group(ArgGroup::new("project-input").required(true).arg("name")))]
+    Init(ProjectInitArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectInitArgs {
+    /// Name of the new pair (requires both --private and --git).
+    #[arg(requires_all = ["private", "git"])]
+    pub name: Option<String>,
+    /// Existing Private directory, outside any Git worktree.
+    #[arg(long, requires = "name")]
+    pub private: Option<PathBuf>,
+    /// New, separate directory for the Git worktree.
+    #[arg(long, requires = "name")]
+    pub git: Option<PathBuf>,
+    /// File selection profile for the pair (defaults to default).
+    #[arg(long, requires = "name")]
+    pub profile: Option<String>,
+    /// Explicitly approve creating the Git root and saving the pair; omitted means preview.
+    #[arg(long, requires = "name")]
+    pub yes: bool,
 }
 
 #[derive(Debug, Subcommand)]

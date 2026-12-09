@@ -67,7 +67,13 @@ vr pair add my-app --private ~/Private/my-app --git ~/Git/my-app
 vr pair show my-app
 ```
 
-The roots must be independent. The private root must not be inside a Git repository; the Git root must be the root of a regular, initialized working tree. Pairing does not copy files. On Linux, `vr project init my-app --private ~/Private/my-app --git ~/Git/my-app` previews creating a new Git working tree and pair. Pass `--yes` only after reviewing the preview. It does not create a GitHub repository.
+The roots must be independent. The private root must not be inside a Git repository. Use `vr pair add` if you already have a regular, initialized Git worktree. On Linux, `vr init` by itself shows setup help without writing anything. To preview creating a new Git worktree and pair:
+
+```sh
+vr init my-app --private ~/Private/my-app --git ~/Git/my-app
+```
+
+The Git destination must not exist. Review the preview, then repeat the same command with `--yes` to initialize the worktree and save the pair. `vr project init` still works the same way. Neither command copies files, commits, or creates a GitHub repository. Use `vr sync plan my-app --direction private-to-git --preview` to review what would be synchronized next.
 
 ## Review and apply a sync
 

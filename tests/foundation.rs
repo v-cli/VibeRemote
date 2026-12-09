@@ -214,6 +214,14 @@ fn read_commands_and_capabilities_do_not_initialize_state() {
         );
     }
     if cfg!(target_os = "linux") {
+        let init = commands.iter().find(|c| c["name"] == "init").unwrap();
+        let project_init = commands
+            .iter()
+            .find(|c| c["name"] == "project.init")
+            .unwrap();
+        assert_eq!(init["argumentsSchema"], project_init["argumentsSchema"]);
+        assert_eq!(init["supportsDryRun"], true);
+        assert_eq!(init["requiresNetwork"], false);
         let plans = commands.iter().find(|c| c["name"] == "git.plans").unwrap();
         assert_eq!(plans["readOnly"], true);
         assert_eq!(plans["requiresProject"], false);
@@ -224,7 +232,7 @@ fn read_commands_and_capabilities_do_not_initialize_state() {
     } else {
         assert!(commands.iter().all(|c| {
             let name = c["name"].as_str().unwrap();
-            !name.starts_with("git.") && name != "project.init"
+            !name.starts_with("git.") && !matches!(name, "init" | "project.init")
         }));
     }
     assert!(!commands.iter().any(|c| c["name"] == "push"));
@@ -591,6 +599,52 @@ fn bare_invocation_shows_help_for_both_names_without_initializing_state() {
     assert!(json.stderr.is_empty());
     let value: Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(value["error"]["code"], "INVALID_ARGUMENT");
+    assert!(!f.state.exists());
+}
+
+#[test]
+fn bare_init_shows_setup_help_without_resolving_state() {
+    let f = Fixture::new();
+    let plain = cargo_bin_cmd!("vr")
+        .arg("init")
+        .arg("--state-dir")
+        .arg(&f.state)
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    assert!(plain.stderr.is_empty());
+    let plain = String::from_utf8(plain.stdout).unwrap();
+    for options in [vec!["--json", "init"], vec!["init", "--json"]] {
+        let out = cargo_bin_cmd!("vr")
+            .args(options)
+            .arg("--state-dir")
+            .arg(&f.state)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(out.stderr.is_empty());
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["data"]["help"].as_str().unwrap(), plain);
+    }
+    for text in [
+        "Usage: vr init",
+        "--private",
+        "--git",
+        "--yes",
+        "vr pair add --help",
+        "vr sync plan",
+    ] {
+        assert!(plain.contains(text), "help omitted {text}");
+    }
+    for args in [
+        vec!["init", "--yes"],
+        vec!["init", "example"],
+        vec!["init", "--profile", "default"],
+        vec!["project", "init"],
+    ] {
+        assert_eq!(f.run(&args, false)["error"]["code"], "INVALID_ARGUMENT");
+    }
     assert!(!f.state.exists());
 }
 
