@@ -6,9 +6,8 @@ use std::fs;
 
 #[test]
 fn legacy_snapshot_commands_are_explicitly_disabled_and_never_touch_state() {
-    for command in [
-        "init", "push", "pull", "remote", "log", "watch", "auth", "repair",
-    ] {
+    // The top-level init name now provides help for the new project setup.
+    for command in ["push", "pull", "remote", "log", "watch", "auth", "repair"] {
         let temp = tempfile::tempdir().unwrap();
         let legacy = temp.path().join("legacy");
         fs::create_dir(&legacy).unwrap();

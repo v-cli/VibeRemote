@@ -56,8 +56,10 @@ pub fn capabilities() -> Value {
     });
     if cfg!(target_os = "linux") {
         let commands = result["commands"].as_array_mut().expect("commands array");
+        for name in ["init", "project.init"] {
+            commands.push(command(name, false, json!({"name":string(),"private":string(),"git":string(),"profile":string(),"yes":{"type":"boolean"}}), &["name","private","git"]));
+        }
         commands.extend([
-            command("project.init",false,json!({"name":string(),"private":string(),"git":string(),"profile":string(),"yes":{"type":"boolean"}}),&["name","private","git"]),
             command("git.status",true,json!({"pair":string()}),&["pair"]),
             command("git.identity",true,json!({"pair":string()}),&["pair"]),
             command("git.identity-check",true,json!({"pair":string(),"remote":string(),"online":{"type":"boolean"}}),&["pair"]),
@@ -135,7 +137,7 @@ pub fn capabilities() -> Value {
             ) {
                 entry["supportsDryRun"] = json!(true);
             }
-            if entry["name"] == "project.init" {
+            if matches!(entry["name"].as_str(), Some("init" | "project.init")) {
                 entry["riskLevel"] = json!("high");
                 entry["supportsDryRun"] = json!(true);
                 entry["requiresProject"] = json!(true);

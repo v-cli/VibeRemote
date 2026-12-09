@@ -36,6 +36,8 @@ fn preview_is_read_only_and_explicit_init_only_creates_an_empty_git_tree_and_pai
     ];
     let preview = run(&state, &args, true);
     assert_eq!(preview["data"]["created"], false);
+    let quick_preview = run(&state, &args[1..], true);
+    assert_eq!(quick_preview["data"], preview["data"]);
     assert!(!git.exists());
     assert!(!state.exists());
     let doctor = run(&state, &["doctor"], true);
@@ -44,7 +46,7 @@ fn preview_is_read_only_and_explicit_init_only_creates_an_empty_git_tree_and_pai
         doctor["data"]["onboarding"]["githubPrivatePublishReady"],
         false
     );
-    let created = run(&state, &[&args[..], &["--yes"]].concat(), true);
+    let created = run(&state, &[&args[1..], &["--yes"]].concat(), true);
     assert_eq!(created["data"]["created"], true);
     assert_eq!(created["data"]["pair"]["name"], "demo");
     assert_eq!(created["data"]["branch"], "main");
