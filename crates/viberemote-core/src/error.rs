@@ -25,6 +25,7 @@ pub enum ErrorCode {
     RecoveryRequired,
     RecoveryConflict,
     BaselineResetRequired,
+    BaselineMigrationRequired,
     IdentityVerificationFailed,
     UpdateUnavailable,
     UpdateCheckFailed,

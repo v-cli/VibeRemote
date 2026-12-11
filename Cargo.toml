@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "viberemote"
-version = "0.2.0-alpha.9"
+version = "0.2.0-alpha.10"
 edition = "2021"
 rust-version = "1.90"
 authors = ["v-cli"]
@@ -31,7 +31,7 @@ semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
-viberemote-core = { version = "=0.2.0-alpha.6", path = "crates/viberemote-core" }
+viberemote-core = { version = "=0.2.0-alpha.10", path = "crates/viberemote-core" }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

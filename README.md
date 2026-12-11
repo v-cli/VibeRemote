@@ -2,7 +2,7 @@
 
 VibeRemote pairs an existing private project directory with a separate Git working tree. It supports reviewed file synchronization and controlled Git collaboration without treating the Git repository as a full private backup.
 
-**Status: `0.2.0-alpha.7`.** Linux supports local sync and controlled Git operations. Windows supports experimental local sync only. macOS is not supported for these writes. Deletion propagation and signed commits are not supported. GitHub.com HTTPS account routing is implemented on Linux; isolated tests do not establish real-account or production readiness.
+**Status: `0.2.0-alpha.10`.** Linux supports local sync and controlled Git operations. Windows supports experimental local sync only. macOS is not supported for these writes. Deletion propagation and signed commits are not supported. GitHub.com HTTPS account routing is implemented on Linux; isolated tests do not establish real-account or production readiness.
 
 ## Install and test
 
@@ -85,6 +85,19 @@ vr sync apply <plan-id> --yes
 ```
 
 `private-to-git`, `git-to-private`, and `bidirectional` select the direction. Review `operations`, `conflicts`, and `deferred` before applying. Any conflict or deletion candidate blocks the whole plan. Different same-named files without a common baseline are conflicts; VibeRemote does not select the newest file or force an overwrite. Changing inputs, Git state, roots, or policy can invalidate saved plans. Sync does not stage, commit, or push.
+
+If `PLAN_STALE` occurs, generate and review a new plan; do not reset the baseline. On Linux/Btrfs, current baselines identify directories by filesystem UUID, subvolume ID, inode and creation time, so a device-number change after a reboot no longer invalidates them. A saved plan still has to match the current working state.
+
+If `BASELINE_MIGRATION_REQUIRED` lists legacy Btrfs identities, preview the one-time migration:
+
+```sh
+vr sync baseline-migrate my-app --json
+# Verify these are the original directories and subvolumes, not clones or snapshots.
+vr sync baseline-migrate my-app --expected-review <review-token> --yes --json
+vr sync plan my-app --direction private-to-git --preview
+```
+
+Use `data.reviewToken` from the preview. The migration keeps the common-file history and changes only VR baseline metadata. If the old device number changed and the baseline is nonempty, at least one managed file must still match the baseline on both sides as corroboration. Old records cannot prove the original filesystem or subvolume, so only confirm when you have verified the roots independently. A changed branch, profile, or strongly identified root is not migratable; review the specific `BASELINE_RESET_REQUIRED` mismatch before considering a reset or rebind. Older VR builds cannot use the new Btrfs baseline identity for new plans.
 
 The built-in policy protects internal metadata, common credential paths, dependencies, and build output. Rules from both roots' `.gitignore` and `.v-cli-ignore` files further restrict the scan; the files themselves are not transferred. The path policy is not a complete secrets scanner. For project-specific policy:
 

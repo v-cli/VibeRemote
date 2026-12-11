@@ -103,6 +103,7 @@ pub fn capabilities() -> Value {
             command("sync.inspect",true,json!({"operation":string()}),&["operation"]),
             command("sync.apply",false,json!({"plan":string(),"yes":{"const":true}}),&["plan","yes"]),
             command("sync.recover",false,json!({"operation":string(),"rollback":{"const":true},"yes":{"const":true}}),&["operation","rollback","yes"]),
+            command("sync.baseline-migrate",false,json!({"pair":string(),"expectedReview":string(),"yes":{"const":true}}),&["pair"]),
             command("sync.baseline-reset",false,json!({"pair":string(),"yes":{"const":true}}),&["pair","yes"]),
         ]);
         for entry in commands.iter_mut() {
@@ -124,7 +125,10 @@ pub fn capabilities() -> Value {
             }) {
                 entry["requiresProject"] = json!(true);
             }
-            if entry["name"] == "pair.rebind" {
+            if matches!(
+                entry["name"].as_str(),
+                Some("pair.rebind" | "sync.baseline-migrate")
+            ) {
                 entry["supportsDryRun"] = json!(true);
                 entry["requiresProject"] = json!(true);
             }
@@ -164,6 +168,10 @@ pub fn capabilities() -> Value {
                     json!({"strict":{"required":["online"],"properties":{"online":{"const":true}}}}),
                 )),
                 "git.identity-unbind" => Some(("not", json!({"required":["legacy","direction"]}))),
+                "sync.baseline-migrate" => Some((
+                    "dependentRequired",
+                    json!({"expectedReview":["yes"],"yes":["expectedReview"]}),
+                )),
                 "git.identity-bind" => Some((
                     "oneOf",
                     json!([

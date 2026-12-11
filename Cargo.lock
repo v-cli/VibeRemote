@@ -1243,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "viberemote"
-version = "0.2.0-alpha.9"
+version = "0.2.0-alpha.10"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -1258,7 +1258,7 @@ dependencies = [
 
 [[package]]
 name = "viberemote-core"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.10"
 dependencies = [
  "base64 0.22.1",
  "blake3",

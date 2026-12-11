@@ -2,7 +2,9 @@
 
 mod apply;
 pub(crate) mod coordination;
+mod identity;
 pub(crate) mod io;
+mod migration;
 mod plan;
 pub(crate) mod scan;
 pub(crate) mod types;
@@ -69,6 +71,19 @@ impl Service {
         let coordinator = Coordinator::acquire(&self.store)?;
         let _lock = self.store.lock()?;
         apply::recover(&self.store, &coordinator, id)
+    }
+    pub fn sync_migrate_baseline(
+        &self,
+        selector: &str,
+        review_token: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let coordinator = Coordinator::acquire(&self.store)?;
+        coordinator.require_clear()?;
+        let _lock = self.store.lock()?;
+        let state = self.store.load()?;
+        let pair = state.pair(selector)?;
+        coordinator.check_roots(&pair.private_root, &pair.git_root, self.store.root())?;
+        migration::migrate(&self.store, pair, review_token)
     }
     pub fn sync_reset_baseline(&self, selector: &str) -> Result<Baseline> {
         let coordinator = Coordinator::acquire(&self.store)?;

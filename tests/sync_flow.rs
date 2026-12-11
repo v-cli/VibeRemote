@@ -13,7 +13,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        Self::with_temp(tempfile::tempdir().unwrap())
+    }
+    fn with_temp(temp: tempfile::TempDir) -> Self {
         let root = temp.path().to_path_buf();
         let home = root.join("home");
         let private = root.join("private");
@@ -107,14 +109,16 @@ impl Fixture {
         self.write("private", "code.txt", b"base\r\n\0binary");
         self.apply(&self.plan("bidirectional"));
     }
-    fn baseline_bytes(&self) -> Vec<u8> {
-        let path = fs::read_dir(self.state.join("baselines"))
+    fn baseline_path(&self) -> PathBuf {
+        fs::read_dir(self.state.join("baselines"))
             .unwrap()
             .next()
             .unwrap()
             .unwrap()
-            .path();
-        fs::read(path).unwrap()
+            .path()
+    }
+    fn baseline_bytes(&self) -> Vec<u8> {
+        fs::read(self.baseline_path()).unwrap()
     }
     #[cfg(feature = "test-hooks")]
     fn crash(&self, id: &str, point: &str) {
@@ -179,6 +183,141 @@ fn baseline_never_survives_replacing_a_root_or_legacy_missing_identities() {
         assert_eq!(
             f.plan("bidirectional")["conflicts"][0]["reason"],
             "initial_conflict"
+        );
+    }
+}
+
+#[test]
+fn btrfs_migration_is_reviewed_preserves_history_and_rejects_other_subvolumes() {
+    // Run on an actual unprivileged Btrfs filesystem when supplied by the
+    // environment; other CI filesystems still cover identity matching in unit tests.
+    let Some(parent) = std::env::var_os("VR_BTRFS_TEST_DIR") else {
+        return;
+    };
+    let f = Fixture::with_temp(tempfile::tempdir_in(parent).unwrap());
+    f.write("private", "keep.txt", b"known common file");
+    f.establish();
+    let path = f.baseline_path();
+    let original: Value = serde_json::from_slice(&f.baseline_bytes()).unwrap();
+    let mut legacy = original.clone();
+    for root in legacy["rootIdentities"].as_array_mut().unwrap() {
+        let stable = root.as_str().unwrap();
+        assert!(stable.starts_with("btrfs-v1:"), "test requires Btrfs");
+        // Simulate the original dev:ino@birth identity from a different boot.
+        let object = stable.rsplit_once(':').unwrap().1;
+        *root = Value::String(format!("0:{object}"));
+    }
+    let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&path, &legacy_bytes).unwrap();
+    f.write("private", "code.txt", b"private edit");
+    let blocked = f.run(&["sync", "plan", "demo", "--preview"], false);
+    assert_eq!(blocked["error"]["code"], "BASELINE_MIGRATION_REQUIRED");
+    assert_eq!(
+        blocked["error"]["details"]["mismatches"][2]["field"],
+        "gitMetadata"
+    );
+
+    let preview = f.run(&["sync", "baseline-migrate", "demo"], true);
+    let token = preview["data"]["reviewToken"].as_str().unwrap();
+    assert_eq!(preview["data"]["legacyDeviceChanged"], true);
+    assert_eq!(preview["data"]["matchingBaselineFiles"], 1);
+    assert_eq!(preview["data"]["preservedEntries"], 2);
+    assert_eq!(f.baseline_bytes(), legacy_bytes);
+    assert_eq!(
+        f.run(
+            &[
+                "sync",
+                "baseline-migrate",
+                "demo",
+                "--expected-review",
+                token
+            ],
+            false
+        )["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+
+    f.git(&[
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Change Git identity after review",
+    ]);
+    assert_eq!(
+        f.run(
+            &[
+                "sync",
+                "baseline-migrate",
+                "demo",
+                "--expected-review",
+                token,
+                "--yes"
+            ],
+            false
+        )["error"]["code"],
+        "PLAN_STALE"
+    );
+    assert_eq!(f.baseline_bytes(), legacy_bytes);
+    f.write("git", "keep.txt", b"no longer an anchor");
+    let no_evidence = f.run(&["sync", "baseline-migrate", "demo"], false);
+    assert_eq!(
+        no_evidence["error"]["details"]["reason"],
+        "no_common_baseline_evidence"
+    );
+    assert_eq!(f.baseline_bytes(), legacy_bytes);
+    f.write("git", "keep.txt", b"known common file");
+    let preview = f.run(&["sync", "baseline-migrate", "demo"], true);
+    let token = preview["data"]["reviewToken"].as_str().unwrap();
+    let applied = f.run(
+        &[
+            "sync",
+            "baseline-migrate",
+            "demo",
+            "--expected-review",
+            token,
+            "--yes",
+        ],
+        true,
+    );
+    assert_eq!(applied["data"]["projectFilesChanged"], false);
+    assert_eq!(
+        applied["data"]["generation"],
+        original["generation"].as_u64().unwrap() + 1
+    );
+    let migrated: Value = serde_json::from_slice(&f.baseline_bytes()).unwrap();
+    assert_eq!(migrated["rootIdentities"], original["rootIdentities"]);
+    assert_eq!(migrated["entries"], original["entries"]);
+    assert_eq!(
+        f.run(&["sync", "baseline-migrate", "demo"], true)["data"]["status"],
+        "alreadyCurrent"
+    );
+    let sync = f.plan("private-to-git");
+    assert_eq!(sync["conflicts"], serde_json::json!([]));
+    assert_eq!(sync["operations"][0]["path"], "code.txt");
+    assert_eq!(
+        fs::read(f.git.join("code.txt")).unwrap(),
+        b"base\r\n\0binary"
+    );
+
+    let mut different_subvolume = migrated;
+    let root = &mut different_subvolume["rootIdentities"][2];
+    let stable = root.as_str().unwrap();
+    let (filesystem, object) = stable.rsplit_once(':').unwrap();
+    let (filesystem, subvolume) = filesystem.rsplit_once(':').unwrap();
+    *root = Value::String(format!(
+        "{filesystem}:{}:{object}",
+        subvolume.parse::<u64>().unwrap() + 1
+    ));
+    fs::write(path, serde_json::to_vec(&different_subvolume).unwrap()).unwrap();
+    for args in [
+        &["sync", "plan", "demo", "--preview"][..],
+        &["sync", "baseline-migrate", "demo"][..],
+    ] {
+        let error = f.run(args, false);
+        assert_eq!(error["error"]["code"], "BASELINE_RESET_REQUIRED");
+        assert_eq!(
+            error["error"]["details"]["mismatches"][0]["reason"],
+            "filesystem_or_subvolume_changed"
         );
     }
 }

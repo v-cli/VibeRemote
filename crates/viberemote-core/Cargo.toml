@@ -1,6 +1,6 @@
 [package]
 name = "viberemote-core"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.10"
 edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0"

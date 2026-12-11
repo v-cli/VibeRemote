@@ -1,4 +1,5 @@
 use super::{
+    identity::{persistent, roots, Identity, Match, ROOTS},
     io::*,
     scan::{git_identity, scan_pair},
     types::*,
@@ -32,28 +33,86 @@ pub fn load_baseline(store: &Store, pair: &str) -> Result<Option<Baseline>> {
     Ok(base)
 }
 
-fn identities(pair: &Pair) -> Result<[String; 3]> {
-    fn directory_id(path: &std::path::Path) -> Result<String> {
-        let id = root_identity(path)?;
-        // Inodes can be reused after deletion. Add creation time where the filesystem
-        // exposes it; mtime/ctime would invalidate on ordinary directory edits.
-        let meta = std::fs::metadata(path).map_err(|e| Error::io("Inspect baseline root", &e))?;
-        Ok(
-            match meta
-                .created()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            {
-                Some(t) => format!("{id}@{}", t.as_nanos()),
-                None => id,
-            },
-        )
+pub(super) struct BaselineCheck {
+    pub mismatches: Vec<(&'static str, &'static str)>,
+    pub migration_candidate: bool,
+    pub legacy_device_changed: bool,
+}
+
+pub(super) fn check_baseline(
+    baseline: &Baseline,
+    profile: &Profile,
+    git: &GitIdentity,
+    observed: &[Identity; 3],
+) -> BaselineCheck {
+    let mut mismatches = Vec::new();
+    if baseline.branch != git.branch_key() {
+        mismatches.push(("branch", "branch_changed"));
     }
-    Ok([
-        directory_id(&pair.private_root)?,
-        directory_id(&pair.git_root)?,
-        directory_id(&pair.git_root.join(".git"))?,
-    ])
+    if &baseline.profile != profile {
+        mismatches.push(("profile", "profile_changed"));
+    }
+    let mut eligible = mismatches.is_empty();
+    let mut migration_needed = false;
+    let mut legacy_device_changed = false;
+    if let Some(recorded) = &baseline.root_identities {
+        for ((field, root), old) in ROOTS.into_iter().zip(observed).zip(recorded) {
+            match root.compare(old) {
+                Match::Current => (),
+                Match::Legacy { device_changed } => {
+                    migration_needed = true;
+                    legacy_device_changed |= device_changed;
+                    mismatches.push((
+                        field,
+                        if device_changed {
+                            "legacy_device_changed"
+                        } else {
+                            "legacy_identity_format"
+                        },
+                    ));
+                }
+                Match::Changed(reason) => {
+                    eligible = false;
+                    mismatches.push((field, reason));
+                }
+            }
+        }
+    } else {
+        eligible = false;
+        mismatches.push(("roots", "legacy_identities_missing"));
+    }
+    BaselineCheck {
+        mismatches,
+        migration_candidate: eligible && migration_needed,
+        legacy_device_changed,
+    }
+}
+
+impl BaselineCheck {
+    pub fn error(&self) -> Error {
+        let changes = self
+            .mismatches
+            .iter()
+            .map(|(field, reason)| format!("{field}: {reason}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let next = if self.migration_candidate {
+            "Verify the original roots and preview `vr sync baseline-migrate <pair>`; do not reset by default"
+        } else {
+            "Review both roots, branch and profile before considering a reset or rebind"
+        };
+        let code = if self.migration_candidate {
+            ErrorCode::BaselineMigrationRequired
+        } else {
+            ErrorCode::BaselineResetRequired
+        };
+        let mut error = Error::new(code, format!("Baseline mismatch ({changes}). {next}"));
+        error.details = Some(Box::new(serde_json::json!({
+            "mismatches": self.mismatches.iter().map(|(field,reason)| serde_json::json!({"field":field,"reason":reason})).collect::<Vec<_>>(),
+            "migrationCandidate": self.migration_candidate,
+        })));
+        error
+    }
 }
 
 pub fn build(
@@ -67,19 +126,18 @@ pub fn build(
     let pair = state.pair(selector)?.clone();
     let profile = state.profile(&pair.profile_id)?.clone();
     paths::validate_pair_roots(&pair.private_root, &pair.git_root, store.root())?;
-    let roots = identities(&pair)?;
+    let observed = roots(&pair)?;
     let git = git_identity(&pair.git_root)?;
     let baseline_before = load_baseline(store, &pair.id)?;
-    if baseline_before.as_ref().is_some_and(|b| {
-        b.root_identities.as_ref() != Some(&roots)
-            || b.branch != git.branch_key()
-            || b.profile != profile
-    }) {
-        return Err(Error::new(ErrorCode::BaselineResetRequired, "Baseline root identities are missing or changed, or branch/profile changed. Review both roots before explicitly resetting the baseline or rebinding the Pair"));
+    if let Some(baseline) = &baseline_before {
+        let check = check_baseline(baseline, &profile, &git, &observed);
+        if !check.mismatches.is_empty() {
+            return Err(check.error());
+        }
     }
     let (private_snapshot, git_snapshot, scope) = scan_pair(&pair, &profile)?;
     if git_identity(&pair.git_root)? != git
-        || identities(&pair)? != roots
+        || roots(&pair)? != observed
         || private_snapshot.root_identity != root_identity(&pair.private_root)?
         || git_snapshot.root_identity != root_identity(&pair.git_root)?
     {
@@ -163,7 +221,7 @@ pub fn build(
         pair_id: pair.id.clone(),
         profile: profile.clone(),
         branch: git.branch_key(),
-        root_identities: Some(roots),
+        root_identities: Some(persistent(&observed)),
         generation,
         entries,
         operation_id: id.clone(),
@@ -244,14 +302,24 @@ pub fn validate_roots(plan: &Plan, store: &Store) -> Result<()> {
     paths::validate_pair_roots(private_root, git_root, store.root())?;
     if root_identity(private_root)? != plan.private_snapshot.root_identity
         || root_identity(git_root)? != plan.git_snapshot.root_identity
-        || plan
-            .baseline_after
-            .root_identities
-            .as_ref()
-            .is_some_and(|r| identities(&plan.pair).as_ref().ok() != Some(r))
         || git_identity(git_root)? != plan.git
     {
         return Err(stale());
+    }
+    if let Some(recorded) = &plan.baseline_after.root_identities {
+        // Legacy pending journals remain recoverable when their original
+        // runtime device and object identities still match exactly.
+        if roots(&plan.pair)?.iter().zip(recorded).any(|(root, old)| {
+            !matches!(
+                root.compare(old),
+                Match::Current
+                    | Match::Legacy {
+                        device_changed: false
+                    }
+            )
+        }) {
+            return Err(stale());
+        }
     }
     Ok(())
 }
@@ -267,7 +335,7 @@ pub fn reset(store: &Store, selector: &str) -> Result<Baseline> {
         pair_id: pair.id.clone(),
         profile,
         branch: git_identity(&pair.git_root)?.branch_key(),
-        root_identities: Some(identities(pair)?),
+        root_identities: Some(persistent(&roots(pair)?)),
         generation: previous
             .map_or(0, |b| b.generation)
             .checked_add(1)

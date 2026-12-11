@@ -57,7 +57,8 @@ pub struct Baseline {
     pub profile: Profile,
     pub branch: String,
     /// Private root, Git worktree root, and .git directory, respectively.
-    /// Absent in legacy baselines: readable for recovery, never trusted for planning.
+    /// Btrfs uses a versioned persistent identity; old dev:inode identities
+    /// require review. Missing identities are historical recovery evidence only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_identities: Option<[String; 3]>,
     pub generation: u64,

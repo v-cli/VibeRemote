@@ -338,6 +338,16 @@ pub enum SyncCommand {
         #[arg(long, required = true)]
         yes: bool,
     },
+    /// Preview or migrate legacy Btrfs directory identities without discarding the baseline.
+    BaselineMigrate {
+        pair: String,
+        /// Apply the exact preview identified by this token.
+        #[arg(long = "expected-review", requires = "yes")]
+        review_token: Option<String>,
+        /// Confirm migration of the original directory identities.
+        #[arg(long, requires = "review_token")]
+        yes: bool,
+    },
     /// Discard common-baseline assumptions after policy/branch change; no project writes.
     BaselineReset {
         pair: String,

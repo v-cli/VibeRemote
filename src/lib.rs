@@ -211,6 +211,9 @@ fn execute(cli: Cli) -> Result<Value> {
                 Ok(json!({"journal":service.sync_inspect(&operation)?}))
             }
             SyncCommand::Recover { operation, .. } => Ok(json!(service.sync_recover(&operation)?)),
+            SyncCommand::BaselineMigrate {
+                pair, review_token, ..
+            } => service.sync_migrate_baseline(&pair, review_token.as_deref()),
             SyncCommand::BaselineReset { pair, .. } => Ok(
                 json!({"baseline":service.sync_reset_baseline(&pair)?,"projectFilesChanged":false}),
             ),
