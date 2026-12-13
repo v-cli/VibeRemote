@@ -93,6 +93,21 @@ impl Fixture {
         fs::write(p, data).unwrap();
     }
 }
+#[test]
+fn untracked_body_is_not_returned_but_a_same_size_edit_changes_the_review_hash() {
+    let f = Fixture::new();
+    f.write("new.txt", "first\n");
+    let read = || f.run(&["git", "diff", "demo", "--path=new.txt"], true)["data"].clone();
+    let before = read();
+    f.write("new.txt", "other\n");
+    let after = read();
+    assert_eq!(before["patch"], "");
+    assert_eq!(after["patch"], "");
+    assert_eq!(before["untrackedContentsIncluded"], false);
+    assert_eq!(before["worktreeReviewHash"].as_str().unwrap().len(), 64);
+    assert_ne!(before["worktreeReviewHash"], after["worktreeReviewHash"]);
+}
+
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn visit(path: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for entry in fs::read_dir(path).unwrap() {

@@ -34,6 +34,8 @@ pub fn capabilities() -> Value {
             command("profile.add",false,json!({"name":string(),"include":array(),"exclude":array(),"preserve":array()}),&["name"]),
             command("profile.list",true,json!({}),&[]),
             command("profile.show",true,json!({"profile":string()}),&["profile"]),
+            command("profile.preview-exclude",true,json!({"pair":string(),"exclude":string(),"scope":{"enum":["current-pair","shared-profile"]},"profileName":string()}),&["pair","exclude"]),
+            command("profile.apply-exclude",false,json!({"pair":string(),"exclude":string(),"scope":{"enum":["current-pair","shared-profile"]},"profileName":string(),"expectedReview":string(),"yes":{"const":true}}),&["pair","exclude","scope","expectedReview","yes"]),
             command("profile.set",false,json!({"profile":string(),"replace":{"const":true},"include":array(),"exclude":array(),"preserve":array()}),&["profile","replace"]),
             command("profile.remove",false,json!({"profile":string()}),&["profile"]),
             command("profile.check",true,json!({"profile":string(),"paths":{"type":"array","minItems":1,"items":{"type":"string"}}}),&["profile","paths"]),
@@ -63,19 +65,25 @@ pub fn capabilities() -> Value {
             command("git.status",true,json!({"pair":string()}),&["pair"]),
             command("git.identity",true,json!({"pair":string()}),&["pair"]),
             command("git.identity-check",true,json!({"pair":string(),"remote":string(),"online":{"type":"boolean"}}),&["pair"]),
+            command("git.identity-preview",true,json!({"pair":string(),"remote":string(),"direction":{"enum":["fetch","push"]},"account":string()}),&["pair","remote","direction"]),
             command("git.identity-list",true,json!({"online":{"type":"boolean"},"strict":{"const":true}}),&[]),
+            command("git.repository-check",true,json!({"pair":string(),"remote":string(),"direction":{"enum":["fetch","push"]},"account":string(),"subject":{"type":"integer","minimum":1},"repository":string(),"verifyOnline":{"const":true}}),&["pair","remote","direction","account","subject","repository","verifyOnline"]),
             command("git.account.add",false,json!({"alias":string(),"provider":{"enum":["github"]},"login":string(),"ghPath":string()}),&["alias","login"]),
             command("git.account.list",true,json!({}),&[]),
             command("git.account.show",true,json!({"alias":string()}),&["alias"]),
             command("git.account.update",false,json!({"alias":string(),"login":string(),"ghPath":string(),"yes":{"const":true}}),&["alias","yes"]),
-            command("git.account.remove",false,json!({"alias":string(),"yes":{"const":true}}),&["alias","yes"]),
-            command("git.author-bind",false,json!({"pair":string(),"name":string(),"email":string(),"yes":{"const":true}}),&["pair","name","email","yes"]),
-            command("git.author-unbind",false,json!({"pair":string(),"yes":{"const":true}}),&["pair","yes"]),
+            command("git.account.save-preview",true,json!({"alias":string(),"mode":{"enum":["add","update"]},"login":string(),"ghPath":string()}),&["alias","mode","login","ghPath"]),
+            command("git.account.save-reviewed",false,json!({"alias":string(),"mode":{"enum":["add","update"]},"login":string(),"ghPath":string(),"expectedReview":string(),"verifyOnline":{"const":true}}),&["alias","mode","login","ghPath","expectedReview","verifyOnline"]),
+            command("git.account.remove-preview",true,json!({"alias":string()}),&["alias"]),
+            command("git.account.remove",false,json!({"alias":string(),"expectedReview":string(),"yes":{"const":true}}),&["alias","yes"]),
+            command("git.author-preview",true,json!({"pair":string(),"name":string(),"email":string()}),&["pair"]),
+            command("git.author-bind",false,json!({"pair":string(),"name":string(),"email":string(),"expectedReview":string(),"yes":{"const":true}}),&["pair","name","email","yes"]),
+            command("git.author-unbind",false,json!({"pair":string(),"expectedReview":string(),"yes":{"const":true}}),&["pair","yes"]),
             command("git.author-find",true,json!({"email":string()}),&["email"]),
             command("git.attach-github",false,json!({"pair":string(),"owner":string(),"repository":string(),"yes":{"type":"boolean"}}),&["pair","owner","repository"]),
             command("git.diff",true,json!({"pair":string(),"paths":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string"}},"cached":{"type":"boolean"}}),&["pair","paths"]),
-            command("git.identity-bind",false,json!({"pair":string(),"remote":string(),"account":string(),"direction":{"enum":["both","fetch","push"]},"identityRef":string(),"allowExternalAuth":{"type":"boolean"},"sshPublicKey":string(),"sshKnownHosts":string(),"yes":{"const":true}}),&["pair","remote","yes"]),
-            command("git.identity-unbind",false,json!({"pair":string(),"remote":string(),"legacy":{"const":true},"direction":{"enum":["both","fetch","push"]},"yes":{"const":true}}),&["pair","remote","yes"]),
+            command("git.identity-bind",false,json!({"pair":string(),"remote":string(),"account":string(),"direction":{"enum":["both","fetch","push"]},"identityRef":string(),"allowExternalAuth":{"type":"boolean"},"sshPublicKey":string(),"sshKnownHosts":string(),"expectedReview":string(),"verifyOnline":{"const":true},"expectedGhPath":string(),"yes":{"const":true}}),&["pair","remote","yes"]),
+            command("git.identity-unbind",false,json!({"pair":string(),"remote":string(),"legacy":{"const":true},"direction":{"enum":["both","fetch","push"]},"expectedReview":string(),"yes":{"const":true}}),&["pair","remote","yes"]),
             command("git.remote-set",false,json!({"pair":string(),"remote":string(),"direction":{"enum":["fetch","push"]},"url":string(),"inheritFetch":{"const":true},"yes":{"const":true}}),&["pair","remote","yes"]),
             command("git.stage",false,json!({"pair":string(),"paths":array(),"preview":{"type":"boolean"}}),&["pair","paths"]),
             command("git.commit",false,json!({"pair":string(),"paths":array(),"message":string(),"authorName":string(),"authorEmail":string(),"unsigned":{"const":true},"preview":{"type":"boolean"}}),&["pair","paths","message","unsigned"]),
@@ -101,7 +109,7 @@ pub fn capabilities() -> Value {
             command("sync.prune-plan",false,prune(),&["plan"]),
             command("sync.pending",true,json!({}),&[]),
             command("sync.inspect",true,json!({"operation":string()}),&["operation"]),
-            command("sync.apply",false,json!({"plan":string(),"yes":{"const":true}}),&["plan","yes"]),
+            command("sync.apply",false,json!({"plan":string(),"yes":{"const":true},"expectedReview":{"type":"string","pattern":"^[0-9a-f]{64}$"}}),&["plan","yes"]),
             command("sync.recover",false,json!({"operation":string(),"rollback":{"const":true},"yes":{"const":true}}),&["operation","rollback","yes"]),
             command("sync.baseline-migrate",false,json!({"pair":string(),"expectedReview":string(),"yes":{"const":true}}),&["pair"]),
             command("sync.baseline-reset",false,json!({"pair":string(),"yes":{"const":true}}),&["pair","yes"]),
@@ -132,6 +140,9 @@ pub fn capabilities() -> Value {
                 entry["supportsDryRun"] = json!(true);
                 entry["requiresProject"] = json!(true);
             }
+            if entry["name"] == "git.diff" {
+                entry["worktreeReviewHash"] = json!(true);
+            }
             if entry["name"] == "sync.plan" {
                 entry["requiresProject"] = json!(true);
             }
@@ -159,10 +170,17 @@ pub fn capabilities() -> Value {
                 "git.apply" | "git.identity-check" | "git.identity-list" | "git.identity-bind" => {
                     entry["mayRequireNetwork"] = json!(true)
                 }
-                "git.account.add" | "git.account.update" => entry["requiresNetwork"] = json!(true),
+                "git.account.add"
+                | "git.account.update"
+                | "git.account.save-reviewed"
+                | "git.repository-check" => entry["requiresNetwork"] = json!(true),
                 _ => {}
             }
             let schema = match entry["name"].as_str().unwrap_or_default() {
+                "git.author-preview" => Some((
+                    "dependentRequired",
+                    json!({"name":["email"],"email":["name"]}),
+                )),
                 "git.identity-list" => Some((
                     "dependentSchemas",
                     json!({"strict":{"required":["online"],"properties":{"online":{"const":true}}}}),
@@ -195,6 +213,15 @@ pub fn capabilities() -> Value {
             };
             if let Some((key, condition)) = schema {
                 entry["argumentsSchema"][key] = condition;
+            }
+            match entry["name"].as_str().unwrap_or_default() {
+                "git.identity-bind" => {
+                    entry["argumentsSchema"]["dependentSchemas"] = json!({"expectedReview":{"required":["account","direction","verifyOnline"],"properties":{"direction":{"enum":["fetch","push"]}}},"verifyOnline":{"required":["expectedReview"]},"expectedGhPath":{"required":["expectedReview"]}})
+                }
+                "git.identity-unbind" => {
+                    entry["argumentsSchema"]["dependentSchemas"] = json!({"expectedReview":{"required":["direction"],"properties":{"direction":{"enum":["fetch","push"]}}}})
+                }
+                _ => {}
             }
             if entry["name"] == "sync.apply" || entry["name"] == "sync.recover" {
                 entry["riskLevel"] = json!("high");

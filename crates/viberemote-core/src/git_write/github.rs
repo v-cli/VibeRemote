@@ -1,6 +1,7 @@
 //! GitHub.com account authentication. Only callers that own the reviewed route get a token.
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
 use std::process::Command;
 
 const HOST: &str = "github.com";
@@ -26,8 +27,12 @@ pub(super) fn is_github(url: &str) -> bool {
 /// Deliberately narrower than `is_github`: don't accept alternative ports, userinfo,
 /// encoded or normalized paths, IPs, or any other authority spelling.
 pub(super) fn repository(url: &str) -> Option<(&str, &str)> {
-    let (owner, repository) = url.strip_prefix("https://github.com/")?.split_once('/')?;
-    let repository = repository.strip_suffix(".git").unwrap_or(repository);
+    let slug = url.strip_prefix("https://github.com/")?;
+    repository_slug(slug.strip_suffix(".git").unwrap_or(slug))
+}
+
+pub(super) fn repository_slug(slug: &str) -> Option<(&str, &str)> {
+    let (owner, repository) = slug.split_once('/')?;
     (valid_login(owner)
         && !repository.is_empty()
         && repository.len() <= 100
@@ -78,6 +83,19 @@ pub(super) struct User {
     pub login: String,
 }
 
+#[derive(Deserialize, Serialize)]
+struct ApiPermissions {
+    pull: Option<bool>,
+    push: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct RepositoryMetadata {
+    full_name: String,
+    visibility: Option<String>,
+    permissions: Option<ApiPermissions>,
+}
+
 // Intentionally not Debug, Clone or Serialize.
 pub(super) struct Token(String);
 impl Token {
@@ -119,7 +137,7 @@ impl Token {
         Ok(Self(token))
     }
 
-    pub fn user(&self) -> Result<User> {
+    fn metadata_get(&self, url: &str) -> Option<(String, u16)> {
         #[cfg(all(feature = "test-hooks", debug_assertions))]
         let exe = std::env::var_os("VR_TEST_GITHUB_CURL").unwrap_or_else(|| "/usr/bin/curl".into());
         #[cfg(not(all(feature = "test-hooks", debug_assertions)))]
@@ -129,7 +147,8 @@ impl Token {
         curl.env_clear().current_dir("/").args([
             "-q",
             "--silent",
-            "--fail",
+            "--request",
+            "GET",
             "--max-time",
             "12",
             "--connect-timeout",
@@ -143,16 +162,22 @@ impl Token {
             "--header",
             "@-",
             "--url",
-            "https://api.github.com/user",
+            url,
             "--write-out",
             "\n%{http_code}",
         ]);
         let headers = format!("Authorization: Bearer {}\nAccept: application/vnd.github+json\nUser-Agent: VibeRemote\n", self.0);
-        let body = runner::private_output(curl, Some(&headers), "GitHub could not verify the selected credential; check login, token validity or network, then retry")?;
-        let json = body.strip_suffix("\n200").ok_or_else(|| {
-            Error::blocked("GitHub did not return an authenticated user response")
-        })?;
-        let user: User = serde_json::from_str(json)
+        let response =
+            runner::private_output(curl, Some(&headers), "GitHub metadata request failed").ok()?;
+        let (body, status) = response.rsplit_once('\n')?;
+        Some((body.to_owned(), status.parse().ok()?))
+    }
+
+    pub fn user(&self) -> Result<User> {
+        let Some((body, 200)) = self.metadata_get("https://api.github.com/user") else {
+            return Err(Error::blocked("GitHub could not verify the selected credential; check login, token validity or network"));
+        };
+        let user: User = serde_json::from_str(&body)
             .map_err(|_| Error::blocked("GitHub did not return a verifiable user identity"))?;
         if user.id == 0 || !valid_login(&user.login) {
             return Err(Error::blocked(
@@ -168,6 +193,34 @@ impl Token {
             return Err(Error::blocked("Selected credential belongs to a different GitHub account; no Git transfer was started"));
         }
         Ok(user)
+    }
+
+    pub fn repository_metadata(&self, slug: &str) -> Value {
+        let unavailable =
+            || json!({"status":"unavailable","visibility":null,"apiPermissions":null});
+        if repository_slug(slug).is_none() {
+            return unavailable();
+        }
+        let url = format!("https://api.github.com/repos/{slug}");
+        match self.metadata_get(&url) {
+            Some((body, 200)) => {
+                let Ok(repo) = serde_json::from_str::<RepositoryMetadata>(&body) else {
+                    return unavailable();
+                };
+                if !repo.full_name.eq_ignore_ascii_case(slug) {
+                    return unavailable();
+                }
+                let visibility = repo
+                    .visibility
+                    .filter(|v| matches!(v.as_str(), "public" | "private" | "internal"));
+                json!({"status":"metadata-visible","visibility":visibility,"apiPermissions":repo.permissions})
+            }
+            // GitHub can mask a private repository as 404; neither code proves lack of access.
+            Some((_, 403 | 404)) => {
+                json!({"status":"metadata-not-confirmed","visibility":null,"apiPermissions":null})
+            }
+            _ => unavailable(),
+        }
     }
 
     pub fn git_environment(&self) -> Vec<(String, String)> {

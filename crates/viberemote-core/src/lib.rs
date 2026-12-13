@@ -8,6 +8,7 @@ pub mod model;
 pub mod paths;
 pub mod policy;
 mod process;
+pub mod profile_edit;
 pub mod store;
 pub mod sync;
 #[cfg(windows)]

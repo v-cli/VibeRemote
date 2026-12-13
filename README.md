@@ -80,11 +80,13 @@ The Git destination must not exist. Review the preview, then repeat the same com
 ```sh
 vr sync plan my-app --direction private-to-git --preview
 vr sync plan my-app --direction private-to-git --json
-vr sync show <plan-id>
-vr sync apply <plan-id> --yes
+vr sync show <plan-id> --json
+vr sync apply <plan-id> --expected-review <review-token> --yes
 ```
 
 `private-to-git`, `git-to-private`, and `bidirectional` select the direction. Review `operations`, `conflicts`, and `deferred` before applying. Any conflict or deletion candidate blocks the whole plan. Different same-named files without a common baseline are conflicts; VibeRemote does not select the newest file or force an overwrite. Changing inputs, Git state, roots, or policy can invalidate saved plans. Sync does not stage, commit, or push.
+
+Use `data.reviewToken` from `sync show`. With `--expected-review`, VR checks the exact saved plan while holding the apply lock, in addition to checking the live inputs. The option is additive; older CLI callers can still apply with `--yes` alone.
 
 If `PLAN_STALE` occurs, generate and review a new plan; do not reset the baseline. On Linux/Btrfs, current baselines identify directories by filesystem UUID, subvolume ID, inode and creation time, so a device-number change after a reboot no longer invalidates them. A saved plan still has to match the current working state.
 
@@ -109,9 +111,39 @@ vr profile check --help
 
 Custom rules are globs, not gitignore syntax. `profile check` classifies paths without applying the per-directory ignore files; the plan shows the actual managed scope. Windows rejects managed links, reparse points, and read-only files. Filesystem permissions and metadata are not fully replicated. Review backups and recovery records before changing or resetting a baseline.
 
+To preview adding one custom exclude glob without changing a profile:
+
+```sh
+vr profile preview-exclude --pair=my-app --exclude=.docs-private/ --json
+```
+
+The preview reads the Pair, current rules, and every Pair using the profile from one state snapshot. It validates the proposed rules, keeps include/preserve rules unchanged, and does not scan files, save a plan, or edit Git history. Without a scope it is informational only.
+
+To apply a change only to the selected Pair, preview with `--scope=current-pair --profile-name=my-app-local`. This reviews creating a separate named profile and moving the selected Pair to it in one state transaction. To edit a named profile for **all** listed Pairs, use `--scope=shared-profile` without a new name. The built-in `default` profile cannot be edited in place. If the rule is already present, the preview returns no review token.
+
+```sh
+vr profile preview-exclude --pair=my-app --exclude=.docs-private/ \
+  --scope=current-pair --profile-name=my-app-local --json
+# Review the proposed rules and target, then set REVIEW_TOKEN to data.reviewToken.
+vr profile apply-exclude --pair=my-app --exclude=.docs-private/ \
+  --scope=current-pair --profile-name=my-app-local --expected-review="$REVIEW_TOKEN" --yes
+```
+
+The token binds the store snapshot, Pair, exclusion, scope and destination profile name. It is not a credential. Apply checks it under the state write lock; any intervening state change (even elsewhere in the same store) or changed input yields `PLAN_STALE`. Preview again rather than retrying a stale token. If a write result is uncertain, inspect the Pair and profile before attempting another change. Use `vr capabilities` to check for `profile.preview-exclude` and `profile.apply-exclude`; VibeHub enables its reviewed application flow on Linux when both capabilities are available.
+
 ## Git collaboration on Linux
 
 Use `vr git status`, `vr git diff`, and `vr git identity-check` to inspect a pair. Author metadata, remote authentication, and repository authorization are distinct. Register the intended GitHub CLI login with `vr git account add`, bind each remote direction with `vr git identity-bind`, and configure the author separately with `vr git author-bind`. Run each subcommand with `--help` for the required arguments.
+
+`vr git repository-check` is a separate opt-in, online diagnostic for one already bound GitHub.com direction. It requires the exact Pair ID, Remote, direction, bound account alias, stable numeric GitHub subject, expected `OWNER/REPO`, and `--verify-online`. After checking the subject, it reports repository metadata visibility and the API's `pull`/`push` flags when present. Missing metadata or flags are inconclusive. This does not fetch or push, verify branch write access, or change local routing.
+
+For reviewed registration or login-source update, `vr --json git account save-preview <alias> --mode add|update --login <login> --gh-path <path>` shows the existing subject and route references without reading credentials. Use those reviewed values with `git account save-reviewed`, the preview token as `--expected-review`, and explicit `--verify-online`. Updating requires the same stable subject; registration rejects a subject already in the directory. Neither operation changes route bindings or signs into `gh`.
+
+For offline reviewed account removal, run `vr --json git account remove-preview <alias>`. A token is returned only with complete local coverage and no recorded references, including orphaned references. `vr git account remove <alias> --expected-review <token> --yes` rechecks those conditions and the reviewed registry under lock. It removes only the VR record, without contacting GitHub or logging out of `gh`.
+
+Inspect a Pair author change with `vr git author-preview <pair> --name <name> --email <email> --json`. Pass `data.reviewToken` as `--expected-review` to `git author-bind` with the same values and `--yes`. To review removal, omit both author fields from `author-preview`, then pass the token to `git author-unbind` with `--yes`. The reviewed change only updates the VR default author, never Git config or the service account routes.
+
+For a reviewed account route, use `vr git identity-preview <pair> --remote <remote> --direction fetch|push --account <alias> --json`. This reads local records only. To apply the same binding in VR, pass the returned `data.reviewToken` to `git identity-bind` as `--expected-review` with the same target, `--verify-online`, and `--yes`. Verification checks the GitHub.com subject, not repository permissions. To unlink one route locally, omit `--account` from the preview and pass its token to `git identity-unbind` with the same Remote and direction and `--yes`, without any online option. Neither command fetches, pushes, or signs out of GitHub CLI.
 
 `vr git stage`, `commit`, `fetch`, `pull`, and `push` save plans. Inspect a plan with `vr git show <plan-id>` before `vr git apply <plan-id> --yes`. Pull is fast-forward only and does not fetch implicitly; push is non-force and single-branch. A configured origin does not prove that a GitHub repository exists or is private. Verify the intended destination and visibility independently before publishing.
 

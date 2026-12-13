@@ -17,6 +17,13 @@ impl RouteDirection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountSaveMode {
+    Add,
+    Update,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Account {
@@ -32,8 +39,13 @@ impl Account {
         token.verify(self.github_id)?;
         Ok(token)
     }
+    fn public_summary(&self) -> Value {
+        json!({"provider":"github","host":"github.com","alias":self.alias,"login":self.login,"githubId":self.github_id})
+    }
     fn summary(&self) -> Value {
-        json!({"provider":"github","host":"github.com","alias":self.alias,"login":self.login,"githubId":self.github_id,"ghPath":self.gh_path})
+        let mut view = self.public_summary();
+        view["ghPath"] = json!(self.gh_path);
+        view
     }
 }
 
@@ -272,16 +284,203 @@ impl Service {
         })
     }
 
-    pub fn git_account_remove(&self, alias: &str) -> Result<Value> {
-        self.with_account_edit(|registry| {
-            let state = self.store.load()?;
-            let account = registry.account(alias)?.summary();
-            if registry.routes.iter().any(|r| r.account == alias && state.pairs.iter().any(|p| p.id == r.pair_id)) {
-                return Err(Error::blocked("Account is still bound to at least one Pair; unbind or rebind those routes first"));
+    pub fn git_account_save_preview(
+        &self,
+        alias: &str,
+        mode: AccountSaveMode,
+        login: &str,
+        gh_path: &Path,
+    ) -> Result<Value> {
+        git::require_supported()?;
+        let coordinator = Coordinator::acquire(&self.store)?;
+        coordinator.require_clear()?;
+        let _lock = self.store.lock()?;
+        self.account_save_review(&Registry::load(&self.store)?, alias, mode, login, gh_path)
+    }
+
+    fn account_save_review(
+        &self,
+        registry: &Registry,
+        alias: &str,
+        mode: AccountSaveMode,
+        login: &str,
+        gh_path: &Path,
+    ) -> Result<Value> {
+        crate::model::validate_name(alias)?;
+        if !github::valid_login(login)
+            || !gh_path.is_absolute()
+            || github::gh_path(gh_path)? != gh_path
+        {
+            return Err(Error::invalid(
+                "Specify a valid GitHub login and an exact native gh path",
+            ));
+        }
+        let before = match mode {
+            AccountSaveMode::Add if registry.accounts.contains_key(alias) => {
+                return Err(Error::new(
+                    ErrorCode::AlreadyExists,
+                    "Account alias is already registered",
+                ))
             }
-            registry.routes.retain(|r| r.account != alias);
-            registry.accounts.remove(alias);
-            Ok(account)
+            AccountSaveMode::Add => None,
+            AccountSaveMode::Update => Some(registry.account(alias)?),
+        };
+        let state = self.store.load()?;
+        let references = registry.routes.iter().filter(|route| route.account == alias).map(|route| {
+            let name = state.pairs.iter().find(|pair| pair.id == route.pair_id).map(|pair| &pair.name);
+            json!({"pairId":route.pair_id,"pairName":name,"remote":route.remote,"direction":route.direction})
+        }).collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&(
+            self.store.root(),
+            state.revision,
+            registry,
+            mode,
+            alias,
+            login,
+            gh_path,
+        ))
+        .map_err(|_| {
+            Error::new(
+                ErrorCode::InvalidState,
+                "Could not encode account save review",
+            )
+        })?;
+        let token = blake3::Hasher::new_derive_key("viberemote reviewed account save v1")
+            .update(&bytes)
+            .finalize()
+            .to_hex()
+            .to_string();
+        Ok(
+            json!({"alias":alias,"mode":mode,"login":login,"before":before.map(Account::public_summary),"references":references,
+            "sourceMatches":before.is_some_and(|a| a.gh_path == gh_path),"reviewToken":token,"onlineChecked":false,"requiresOnlineVerification":true}),
+        )
+    }
+
+    pub fn git_account_save_reviewed(
+        &self,
+        alias: &str,
+        mode: AccountSaveMode,
+        login: &str,
+        gh_path: &Path,
+        expected: &str,
+    ) -> Result<Value> {
+        git::require_supported()?;
+        let coordinator = Coordinator::acquire(&self.store)?;
+        coordinator.require_clear()?;
+        let _lock = self.store.lock()?;
+        let mut registry = Registry::load(&self.store)?;
+        let review = self.account_save_review(&registry, alias, mode, login, gh_path)?;
+        if review["reviewToken"].as_str() != Some(expected) {
+            return Err(io::stale());
+        }
+        let previous = registry.accounts.get(alias);
+        let account = verified_account(
+            alias,
+            login,
+            gh_path.to_path_buf(),
+            previous.map(|a| a.github_id),
+        )?;
+        if mode == AccountSaveMode::Add
+            && registry
+                .accounts
+                .values()
+                .any(|a| a.github_id == account.github_id)
+        {
+            return Err(Error::blocked(
+                "This GitHub subject is already registered; use the existing account",
+            ));
+        }
+        if Registry::load(&self.store)? != registry
+            || self.account_save_review(&registry, alias, mode, login, gh_path)?["reviewToken"]
+                .as_str()
+                != Some(expected)
+        {
+            return Err(io::stale());
+        }
+        let changed =
+            previous.is_none_or(|a| a.login != account.login || a.gh_path != account.gh_path);
+        let receipt = json!({"account":account.public_summary(),"mode":mode,"changed":changed,"references":review["references"],
+            "authenticationVerified":true,"repositoryPermissionsChecked":false});
+        if changed {
+            registry.accounts.insert(alias.into(), account);
+            registry.save(&self.store)?;
+        }
+        Ok(receipt)
+    }
+
+    pub fn git_account_remove(&self, alias: &str) -> Result<Value> {
+        self.git_account_remove_reviewed(alias, None)
+    }
+
+    pub fn git_account_remove_preview(&self, alias: &str) -> Result<Value> {
+        git::require_supported()?;
+        let coordinator = Coordinator::acquire(&self.store)?;
+        coordinator.require_clear()?;
+        let _lock = self.store.lock()?;
+        self.account_remove_review(alias, &Registry::load(&self.store)?)
+    }
+
+    fn account_remove_review(&self, alias: &str, registry: &Registry) -> Result<Value> {
+        let account = registry.account(alias)?;
+        let state = self.store.load()?;
+        // Include every recorded reference, including routes to missing Remotes or Pairs.
+        let references = registry
+            .routes
+            .iter()
+            .filter(|r| r.account == alias)
+            .count();
+        let coverage = self.git_identity_list(false)?;
+        let unavailable = coverage["unavailableCount"]
+            .as_u64()
+            .ok_or_else(|| Error::new(ErrorCode::InvalidState, "Invalid local route coverage"))?;
+        if self.store.load()?.revision != state.revision
+            || Registry::load(&self.store)? != *registry
+        {
+            return Err(io::stale());
+        }
+        let coverage_complete = unavailable == 0;
+        let token = if coverage_complete && references == 0 {
+            let bytes = serde_json::to_vec(&(self.store.root(), state.revision, registry, alias))
+                .map_err(|_| {
+                Error::new(
+                    ErrorCode::InvalidState,
+                    "Could not encode account removal review",
+                )
+            })?;
+            Some(
+                blake3::Hasher::new_derive_key("viberemote account removal review v1")
+                    .update(&bytes)
+                    .finalize()
+                    .to_hex()
+                    .to_string(),
+            )
+        } else {
+            None
+        };
+        Ok(json!({"account":account.public_summary(),
+            "referenceCount":references,"coverageComplete":coverage_complete,"unavailableCount":unavailable,"reviewToken":token,"onlineChecked":false}))
+    }
+
+    pub fn git_account_remove_reviewed(
+        &self,
+        alias: &str,
+        expected: Option<&str>,
+    ) -> Result<Value> {
+        self.with_account_edit(|registry| {
+            if let Some(expected) = expected {
+                let review = self.account_remove_review(alias, registry)?;
+                if review["reviewToken"].as_str() != Some(expected) {
+                    return Err(io::stale());
+                }
+            } else {
+                let state = self.store.load()?;
+                if registry.routes.iter().any(|r| r.account == alias && state.pairs.iter().any(|p| p.id == r.pair_id)) {
+                    return Err(Error::blocked("Account is still bound to at least one Pair; unbind or rebind those routes first"));
+                }
+                registry.routes.retain(|r| r.account != alias);
+            }
+            let account = registry.accounts.remove(alias).ok_or_else(|| Error::new(ErrorCode::NotFound, "GitHub account alias not registered"))?;
+            Ok(account.summary())
         })
     }
 
@@ -324,13 +523,101 @@ impl Service {
         Ok(json!({"matches":matches}))
     }
 
+    pub fn git_author_review(
+        &self,
+        selector: &str,
+        proposed: Option<(&str, &str)>,
+    ) -> Result<Value> {
+        git::require_supported()?;
+        let coordinator = Coordinator::acquire(&self.store)?;
+        coordinator.require_clear()?;
+        let _lock = self.store.lock()?;
+        let state = self.store.load()?;
+        self.author_review(
+            state.pair(selector)?,
+            &Registry::load(&self.store)?,
+            proposed,
+        )
+    }
+
+    fn author_review(
+        &self,
+        pair: &Pair,
+        registry: &Registry,
+        proposed: Option<(&str, &str)>,
+    ) -> Result<Value> {
+        if proposed.is_some_and(|(name, email)| !valid_author(name, email)) {
+            return Err(Error::invalid("Supply a valid Git author name and email"));
+        }
+        crate::paths::validate_pair_roots(&pair.private_root, &pair.git_root, self.store.root())?;
+        let identity = git::identity(pair)?;
+        let roots = [
+            io::root_identity(&pair.private_root)?,
+            io::root_identity(&pair.git_root)?,
+            io::root_identity(&pair.git_root.join(".git"))?,
+        ];
+        let current = registry.authors.get(&pair.id);
+        let changed = current.map(|a| (a.name.as_str(), a.email.as_str())) != proposed;
+        let token = if changed {
+            let bytes = serde_json::to_vec(&(
+                self.store.root(),
+                pair,
+                roots,
+                identity.local_config_hash,
+                current,
+                proposed,
+            ))
+            .map_err(|_| Error::new(ErrorCode::InvalidState, "Could not encode author review"))?;
+            Some(
+                blake3::Hasher::new_derive_key("viberemote author review v1")
+                    .update(&bytes)
+                    .finalize()
+                    .to_hex()
+                    .to_string(),
+            )
+        } else {
+            None
+        };
+        Ok(
+            json!({"pair":pair,"repositoryLocal":{"name":identity.local_author_name,"email":identity.local_author_email},"binding":current,"proposed":proposed.map(|(name,email)|json!({"name":name,"email":email})),"changed":changed,"reviewToken":token,"onlineChecked":false}),
+        )
+    }
+
+    fn check_author_review(
+        &self,
+        pair: &Pair,
+        registry: &Registry,
+        proposed: Option<(&str, &str)>,
+        expected: Option<&str>,
+    ) -> Result<()> {
+        if let Some(expected) = expected {
+            if self.author_review(pair, registry, proposed)?["reviewToken"].as_str()
+                != Some(expected)
+            {
+                return Err(io::stale());
+            }
+        }
+        Ok(())
+    }
+
     pub fn git_author_bind(&self, selector: &str, name: &str, email: &str) -> Result<Author> {
+        self.git_author_bind_reviewed(selector, name, email, None)
+    }
+
+    pub fn git_author_bind_reviewed(
+        &self,
+        selector: &str,
+        name: &str,
+        email: &str,
+        expected: Option<&str>,
+    ) -> Result<Author> {
         if !valid_author(name, email) {
             return Err(Error::invalid("Supply a valid Git author name and email"));
         }
         self.with_account_edit(|registry| {
             let state = self.store.load()?;
             let pair = state.pair(selector)?;
+            self.check_author_review(pair, registry, Some((name, email)), expected)?;
             let author = Author {
                 id: new_id(),
                 name: name.into(),
@@ -342,14 +629,119 @@ impl Service {
     }
 
     pub fn git_author_unbind(&self, selector: &str) -> Result<Author> {
+        self.git_author_unbind_reviewed(selector, None)
+    }
+
+    pub fn git_author_unbind_reviewed(
+        &self,
+        selector: &str,
+        expected: Option<&str>,
+    ) -> Result<Author> {
         self.with_account_edit(|registry| {
             let state = self.store.load()?;
             let pair = state.pair(selector)?;
+            self.check_author_review(pair, registry, None, expected)?;
             registry
                 .authors
                 .remove(&pair.id)
                 .ok_or_else(|| Error::new(ErrorCode::NotFound, "No bound author for this Pair"))
         })
+    }
+
+    /// Offline review of one existing Remote and one explicit direction.
+    pub fn git_route_preview(
+        &self,
+        selector: &str,
+        remote: &str,
+        direction: RouteDirection,
+        account: Option<&str>,
+    ) -> Result<Value> {
+        git::require_supported()?;
+        let coordinator = Coordinator::acquire(&self.store)?;
+        coordinator.require_clear()?;
+        let _lock = self.store.lock()?;
+        let (pair, _) = self.git_context(selector)?;
+        self.route_preview(
+            &Registry::load(&self.store)?,
+            &pair,
+            remote,
+            direction,
+            account,
+        )
+        .map(|(report, _, _)| report)
+    }
+
+    fn route_preview(
+        &self,
+        registry: &Registry,
+        pair: &Pair,
+        remote: &str,
+        direction: RouteDirection,
+        account: Option<&str>,
+    ) -> Result<(Value, String, String)> {
+        crate::model::validate_name(remote)?;
+        let (config, values) = git::local_config(&pair.git_root)?;
+        let git_dir = io::root_identity(&pair.git_root.join(".git"))?;
+        let url = endpoint_for(&values, remote, direction)?;
+        let proposed = account
+            .map(|alias| -> Result<&Account> {
+                crate::model::validate_name(alias)?;
+                github::reject_transport_overrides(&values, remote)?;
+                if github::repository(&url).is_none() {
+                    return Err(Error::blocked(
+                        "Selected direction is not an exact GitHub.com HTTPS repository URL",
+                    ));
+                }
+                registry.account(alias)
+            })
+            .transpose()?;
+        let mut before = self.account_report(pair, Some(remote), registry, &mut None)?;
+        let current = &before["remotes"][0][direction.key()];
+        let changed = match proposed {
+            Some(proposed) => {
+                current["status"] != "bound" || current["account"]["alias"] != proposed.alias
+            }
+            None => registry.route(pair, remote, direction).is_some(),
+        };
+        if git::local_config(&pair.git_root)?.0 != config
+            || io::root_identity(&pair.git_root.join(".git"))? != git_dir
+        {
+            return Err(io::stale());
+        }
+        let token = if changed {
+            let bytes = serde_json::to_vec(&(
+                self.store.root(),
+                pair,
+                &git_dir,
+                &config,
+                registry,
+                remote,
+                direction,
+                account,
+            ))
+            .map_err(|_| Error::new(ErrorCode::InvalidState, "Could not encode route review"))?;
+            Some(
+                blake3::Hasher::new_derive_key("viberemote one direction route review v1")
+                    .update(&bytes)
+                    .finalize()
+                    .to_hex()
+                    .to_string(),
+            )
+        } else {
+            None
+        };
+        for key in ["fetch", "push"] {
+            if let Some(account) = before["remotes"][0][key]["account"].as_object_mut() {
+                account.remove("ghPath");
+            }
+        }
+        let proposed = proposed.map(|account| json!({"alias":account.alias,"login":account.login,"subject":account.github_id.to_string()}));
+        Ok((
+            json!({"before":before,"remote":remote,"direction":direction,"proposed":proposed,"changed":changed,
+            "requiresOnlineVerification":account.is_some()&&changed,"reviewToken":token,"permissionsChecked":false}),
+            config,
+            git_dir,
+        ))
     }
 
     pub fn git_account_bind(
@@ -359,6 +751,34 @@ impl Service {
         alias: &str,
         directions: &[RouteDirection],
     ) -> Result<Value> {
+        self.git_account_bind_reviewed(selector, remote, alias, directions, None)
+    }
+
+    pub fn git_account_bind_reviewed(
+        &self,
+        selector: &str,
+        remote: &str,
+        alias: &str,
+        directions: &[RouteDirection],
+        expected: Option<&str>,
+    ) -> Result<Value> {
+        self.git_account_bind_guarded(selector, remote, alias, directions, expected, None)
+    }
+
+    pub fn git_account_bind_guarded(
+        &self,
+        selector: &str,
+        remote: &str,
+        alias: &str,
+        directions: &[RouteDirection],
+        expected: Option<&str>,
+        expected_gh_path: Option<&Path>,
+    ) -> Result<Value> {
+        if expected_gh_path.is_some() && expected.is_none() {
+            return Err(Error::invalid(
+                "Checking the approved gh path requires a reviewed binding",
+            ));
+        }
         self.with_account_edit(|registry| {
             crate::model::validate_name(remote)?;
             let (pair, _) = self.git_context(selector)?;
@@ -366,7 +786,15 @@ impl Service {
             let (config_hash, values) = git::local_config(&pair.git_root)?;
             github::reject_transport_overrides(&values, remote)?;
             let git_dir = io::root_identity(&pair.git_root.join(".git"))?;
+            if let Some(expected) = expected {
+                let [direction] = directions else { return Err(Error::invalid("Reviewed binding requires exactly one direction")); };
+                let (review, reviewed_config, reviewed_dir) = self.route_preview(registry,&pair,remote,*direction,Some(alias))?;
+                if review["reviewToken"].as_str()!=Some(expected)||reviewed_config!=config_hash||reviewed_dir!=git_dir {return Err(io::stale());}
+            }
             let account = registry.account(alias)?.clone();
+            if expected_gh_path.is_some_and(|path| path != account.gh_path) {
+                return Err(Error::blocked("The reviewed account does not use the approved native gh path. No credential was read."));
+            }
             let bindings = [RouteDirection::Fetch, RouteDirection::Push].into_iter()
                 .filter(|d| directions.contains(d))
                 .map(|direction| {
@@ -399,10 +827,32 @@ impl Service {
         remote: &str,
         directions: &[RouteDirection],
     ) -> Result<Value> {
+        self.git_account_unbind_reviewed(selector, remote, directions, None)
+    }
+
+    pub fn git_account_unbind_reviewed(
+        &self,
+        selector: &str,
+        remote: &str,
+        directions: &[RouteDirection],
+        expected: Option<&str>,
+    ) -> Result<Value> {
         self.with_account_edit(|registry| {
             crate::model::validate_name(remote)?;
             let state = self.store.load()?;
             let pair = state.pair(selector)?;
+            if let Some(expected) = expected {
+                let [direction] = directions else {
+                    return Err(Error::invalid(
+                        "Reviewed unbinding requires exactly one direction",
+                    ));
+                };
+                let (report, _, _) =
+                    self.route_preview(registry, pair, remote, *direction, None)?;
+                if report["reviewToken"].as_str() != Some(expected) {
+                    return Err(io::stale());
+                }
+            }
             let before = registry.routes.len();
             registry.routes.retain(|r| {
                 !(r.pair_id == pair.id && r.remote == remote && directions.contains(&r.direction))
@@ -416,6 +866,82 @@ impl Service {
             }
             Ok(json!({"removed":removed,"pairId":pair.id,"remote":remote}))
         })
+    }
+
+    /// Online read-only diagnosis of exactly one already bound repository target.
+    pub fn git_repository_check(
+        &self,
+        pair_id: &str,
+        remote: &str,
+        direction: RouteDirection,
+        expected_account: &str,
+        expected_subject: u64,
+        expected_repository: &str,
+    ) -> Result<Value> {
+        crate::model::validate_name(remote)?;
+        crate::model::validate_name(expected_account)?;
+        if uuid::Uuid::parse_str(pair_id).is_err()
+            || expected_subject == 0
+            || github::repository_slug(expected_repository).is_none()
+        {
+            return Err(Error::invalid(
+                "Specify an exact Pair ID, positive GitHub subject and OWNER/REPO",
+            ));
+        }
+        git::require_supported()?;
+        let coordinator = Coordinator::acquire(&self.store)?;
+        coordinator.require_clear()?;
+        let _lock = self.store.lock()?;
+        let (pair, _) = self.git_context(pair_id)?;
+        if pair.id != pair_id {
+            return Err(io::stale());
+        }
+        let registry = Registry::load(&self.store)?;
+        let (config, values) = git::local_config(&pair.git_root)?;
+        let git_dir = io::root_identity(&pair.git_root.join(".git"))?;
+        let url = endpoint_for(&values, remote, direction)?;
+        let (owner, name) = github::repository(&url).ok_or_else(|| {
+            Error::blocked("Selected direction is not an exact GitHub.com HTTPS repository URL")
+        })?;
+        let slug = format!("{owner}/{name}");
+        if !slug.eq_ignore_ascii_case(expected_repository) {
+            return Err(Error::blocked(
+                "Repository target does not match the requested check",
+            ));
+        }
+        let resolved = registry
+            .resolve(&pair, remote, direction, &url, expected_account)?
+            .ok_or_else(|| Error::blocked("Select a bound GitHub direction"))?;
+        if resolved.account.github_id != expected_subject
+            || resolved.route.github_id != expected_subject
+            || resolved.route.owner != owner
+            || resolved.route.repository != name
+        {
+            return Err(Error::blocked(
+                "The bound subject or repository changed; inspect the offline route again",
+            ));
+        }
+        let verify_scope = || -> Result<()> {
+            if git::local_config(&pair.git_root)?.0 != config
+                || io::root_identity(&pair.git_root.join(".git"))? != git_dir
+                || self.store.load()?.pair(pair_id)? != &pair
+                || Registry::load(&self.store)? != registry
+            {
+                return Err(io::stale());
+            }
+            Ok(())
+        };
+        verify_scope()?;
+        let token = resolved.account.verify()?;
+        verify_scope()?;
+        let repository = token.repository_metadata(&slug);
+        verify_scope()?;
+        Ok(
+            json!({"pairId":pair.id,"remote":remote,"direction":direction,"bindingId":resolved.route.id,
+            "account":expected_account,"subject":expected_subject.to_string(),"authenticationVerified":true,
+            "target":{"host":"github.com","owner":owner,"repository":name},"repository":repository,
+            "gitTransferAttempted":false,"branchWriteVerified":false}),
+        )
     }
 
     pub fn git_account_check(

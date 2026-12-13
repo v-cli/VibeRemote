@@ -18,7 +18,7 @@ use crate::{
     },
     Service,
 };
-pub use accounts::{Account, Author, ManagedRoute, RouteDirection};
+pub use accounts::{Account, AccountSaveMode, Author, ManagedRoute, RouteDirection};
 pub use auth::CredentialBinding;
 
 impl Service {

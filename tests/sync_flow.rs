@@ -143,6 +143,51 @@ impl Fixture {
 }
 
 #[test]
+fn reviewed_apply_rejects_a_different_current_plan_under_the_same_id() {
+    let f = Fixture::new();
+    f.write("private", "code.txt", b"reviewed\n");
+    let reviewed = f.plan("private-to-git");
+    let id = reviewed["id"].as_str().unwrap();
+    let show = |id| f.run(&["sync", "show", id], true);
+    let original = show(id);
+    let original_token = original["data"]["reviewToken"].as_str().unwrap();
+    f.write("private", "code.txt", b"different state\n");
+    let mut replacement = f.plan("private-to-git");
+    replacement["id"] = reviewed["id"].clone();
+    replacement["createdAt"] = reviewed["createdAt"].clone();
+    replacement["baselineAfter"]["operationId"] = reviewed["id"].clone();
+    fs::write(
+        f.state.join(format!("plans/{id}.json")),
+        serde_json::to_vec(&replacement).unwrap(),
+    )
+    .unwrap();
+    let changed = show(id);
+    let new_token = changed["data"]["reviewToken"].as_str().unwrap();
+    assert_ne!(original_token, new_token);
+    let rejected = f.run(
+        &[
+            "sync",
+            "apply",
+            id,
+            "--expected-review",
+            original_token,
+            "--yes",
+        ],
+        false,
+    );
+    assert_eq!(rejected["error"]["code"], "PLAN_STALE");
+    assert!(!f.git.join("code.txt").exists());
+    f.run(
+        &["sync", "apply", id, "--expected-review", new_token, "--yes"],
+        true,
+    );
+    assert_eq!(
+        fs::read(f.git.join("code.txt")).unwrap(),
+        b"different state\n"
+    );
+}
+
+#[test]
 fn baseline_never_survives_replacing_a_root_or_legacy_missing_identities() {
     for component in ["private", "git", "metadata", "legacy"] {
         let f = Fixture::new();

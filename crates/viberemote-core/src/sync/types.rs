@@ -110,6 +110,21 @@ pub struct Plan {
     pub deferred: Vec<Issue>,
 }
 
+impl Plan {
+    /// Binds the complete saved plan, not merely its ID, to a review.
+    pub fn review_token(&self) -> crate::error::Result<String> {
+        let bytes = serde_json::to_vec(self).map_err(|_| {
+            crate::error::Error::new(
+                crate::error::ErrorCode::InvalidState,
+                "Could not encode sync review",
+            )
+        })?;
+        let mut hash = blake3::Hasher::new_derive_key("viberemote saved sync plan review v1");
+        hash.update(&bytes);
+        Ok(hash.finalize().to_hex().to_string())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {

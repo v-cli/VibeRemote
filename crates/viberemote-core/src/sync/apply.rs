@@ -94,9 +94,19 @@ pub fn inspect(store: &Store, id: &str) -> Result<Journal> {
     Ok(journal)
 }
 
-pub fn apply(store: &Store, coordinator: &Coordinator, id: &str) -> Result<Outcome> {
+pub fn apply(
+    store: &Store,
+    coordinator: &Coordinator,
+    id: &str,
+    expected_review: Option<&str>,
+) -> Result<Outcome> {
     coordinator.require_clear()?;
     let saved = load_plan(store, id)?;
+    if let Some(expected) = expected_review {
+        if saved.review_token()? != expected {
+            return Err(stale());
+        }
+    }
     coordinator.check_roots(&saved.pair.private_root, &saved.pair.git_root, store.root())?;
     let dir = operation_dir(store, id)?;
     if read_json::<Journal>(&dir.join("journal.json"))?.is_some() {

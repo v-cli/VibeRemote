@@ -56,10 +56,13 @@ impl Service {
         }))
     }
     pub fn sync_apply(&self, id: &str) -> Result<Outcome> {
+        self.sync_apply_reviewed(id, None)
+    }
+    pub fn sync_apply_reviewed(&self, id: &str, expected_review: Option<&str>) -> Result<Outcome> {
         let coordinator = Coordinator::acquire(&self.store)?;
         coordinator.require_clear()?;
         let _lock = self.store.lock()?;
-        apply::apply(&self.store, &coordinator, id)
+        apply::apply(&self.store, &coordinator, id, expected_review)
     }
     pub fn sync_pending(&self) -> Result<Option<Pending>> {
         Coordinator::peek()

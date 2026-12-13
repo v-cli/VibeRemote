@@ -149,6 +149,241 @@ fn pair_lifecycle_has_stable_ids_and_never_changes_project_files() {
     assert!(!f.private.join(".git").exists());
 }
 
+fn scoped_exclude(f: &Fixture, command: &str, extra: &[&str], success: bool) -> Value {
+    let mut args = vec![
+        "profile",
+        command,
+        "--pair=demo",
+        "--exclude=.docs-private/",
+    ];
+    args.extend_from_slice(extra);
+    f.run(&args, success)
+}
+
+#[test]
+fn current_pair_exclude_is_atomic_and_scoped_to_the_review() {
+    let f = Fixture::new();
+    f.add("demo", &f.private, &f.git, true);
+    let state_path = f.state.join("state.json");
+    let before = fs::read(&state_path).unwrap();
+    let scope = ["--scope=current-pair", "--profile-name=demo-private"];
+    let preview = scoped_exclude(&f, "preview-exclude", &scope, true);
+    let token = preview["data"]["reviewToken"].as_str().unwrap();
+    assert_eq!(preview["data"]["target"]["profileName"], "demo-private");
+    let expected = format!("--expected-review={token}");
+    assert_eq!(fs::read(&state_path).unwrap(), before);
+    let unconfirmed = scoped_exclude(&f, "apply-exclude", &[scope[0], scope[1], &expected], false);
+    assert_eq!(unconfirmed["error"]["code"], "INVALID_ARGUMENT");
+    let altered = scoped_exclude(
+        &f,
+        "apply-exclude",
+        &[scope[0], "--profile-name=different", &expected, "--yes"],
+        false,
+    );
+    assert_eq!(altered["error"]["code"], "PLAN_STALE");
+    let changed_rule = f.run(
+        &[
+            "profile",
+            "apply-exclude",
+            "--pair=demo",
+            "--exclude=other",
+            scope[0],
+            scope[1],
+            &expected,
+            "--yes",
+        ],
+        false,
+    );
+    assert_eq!(changed_rule["error"]["code"], "PLAN_STALE");
+    assert_eq!(fs::read(&state_path).unwrap(), before);
+    let applied = scoped_exclude(
+        &f,
+        "apply-exclude",
+        &[scope[0], scope[1], &expected, "--yes"],
+        true,
+    );
+    assert_eq!(
+        applied["data"]["profile"]["rules"]["exclude"],
+        json!([".docs-private/"])
+    );
+    assert_eq!(applied["data"]["projectFilesChanged"], false);
+    let after = fs::read(&state_path).unwrap();
+    let old: Value = serde_json::from_slice(&before).unwrap();
+    let new: Value = serde_json::from_slice(&after).unwrap();
+    assert_eq!(new["revision"], old["revision"].as_u64().unwrap() + 1);
+    assert_eq!(new["profiles"][0], old["profiles"][0]);
+    assert_eq!(
+        new["pairs"][0]["profileId"],
+        applied["data"]["profile"]["id"]
+    );
+    assert_eq!(
+        scoped_exclude(
+            &f,
+            "apply-exclude",
+            &[scope[0], scope[1], &expected, "--yes"],
+            false
+        )["error"]["code"],
+        "PLAN_STALE"
+    );
+    assert_eq!(fs::read(&state_path).unwrap(), after);
+}
+
+#[test]
+fn shared_profile_exclude_rejects_reference_and_rule_drift() {
+    let f = Fixture::new();
+    f.add("demo", &f.private, &f.git, true);
+    let other_private = f.root.join("other-private");
+    let other_git = f.root.join("other-git");
+    fs::create_dir(&other_private).unwrap();
+    fs::create_dir(&other_git).unwrap();
+    git_init(&other_git);
+    f.add("other", &other_private, &other_git, true);
+    let shared = ["--scope=shared-profile"];
+    assert_eq!(
+        scoped_exclude(&f, "preview-exclude", &shared, false)["error"]["code"],
+        "SECURITY_BLOCKED"
+    );
+    f.run(
+        &[
+            "profile",
+            "add",
+            "shared",
+            "--include",
+            "source",
+            "--exclude",
+            "tmp",
+            "--preserve",
+            "local",
+        ],
+        true,
+    );
+    f.run(&["pair", "set-profile", "demo", "shared"], true);
+    let state_path = f.state.join("state.json");
+    let review = || {
+        let data = scoped_exclude(&f, "preview-exclude", &shared, true);
+        format!(
+            "--expected-review={}",
+            data["data"]["reviewToken"].as_str().unwrap()
+        )
+    };
+    let first = review();
+    f.run(&["pair", "set-profile", "other", "shared"], true);
+    let bytes = fs::read(&state_path).unwrap();
+    assert_eq!(
+        scoped_exclude(&f, "apply-exclude", &[shared[0], &first, "--yes"], false)["error"]["code"],
+        "PLAN_STALE"
+    );
+    assert_eq!(fs::read(&state_path).unwrap(), bytes);
+    let second = review();
+    f.run(
+        &[
+            "profile",
+            "set",
+            "shared",
+            "--replace",
+            "--include",
+            "source",
+            "--exclude",
+            "temp",
+            "--preserve",
+            "local",
+        ],
+        true,
+    );
+    let bytes = fs::read(&state_path).unwrap();
+    assert_eq!(
+        scoped_exclude(&f, "apply-exclude", &[shared[0], &second, "--yes"], false)["error"]["code"],
+        "PLAN_STALE"
+    );
+    assert_eq!(fs::read(&state_path).unwrap(), bytes);
+    let third = review();
+    let applied = scoped_exclude(&f, "apply-exclude", &[shared[0], &third, "--yes"], true);
+    assert_eq!(
+        applied["data"]["affectedPairIds"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        applied["data"]["profile"]["rules"],
+        json!({"include":["source"], "exclude":["temp", ".docs-private/"], "preserve":["local"]})
+    );
+    assert!(scoped_exclude(&f, "preview-exclude", &shared, true)["data"]["reviewToken"].is_null());
+}
+
+#[test]
+fn concurrent_exclude_apply_can_publish_only_once() {
+    let f = Fixture::new();
+    f.add("demo", &f.private, &f.git, true);
+    let new_profile = ["--scope=current-pair", "--profile-name=derived"];
+    let preview = scoped_exclude(&f, "preview-exclude", &new_profile, true);
+    let token = format!(
+        "--expected-review={}",
+        preview["data"]["reviewToken"].as_str().unwrap()
+    );
+    let barrier = std::sync::Barrier::new(2);
+    let run = || {
+        barrier.wait();
+        let output = f
+            .command()
+            .args([
+                "profile",
+                "apply-exclude",
+                "--pair=demo",
+                "--exclude=.docs-private/",
+                new_profile[0],
+                new_profile[1],
+                &token,
+                "--yes",
+            ])
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        )
+    };
+    let results = std::thread::scope(|s| {
+        let left = s.spawn(run);
+        let right = s.spawn(run);
+        [left.join().unwrap(), right.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|(ok, _)| *ok).count(), 1);
+    let (_, rejected) = results.iter().find(|(ok, _)| !ok).unwrap();
+    assert!(matches!(
+        rejected["error"]["code"].as_str(),
+        Some("STATE_BUSY" | "PLAN_STALE")
+    ));
+    let state: Value =
+        serde_json::from_slice(&fs::read(f.state.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["revision"], 2);
+    assert_eq!(state["profiles"].as_array().unwrap().len(), 2);
+    assert_eq!(state["pairs"][0]["profileId"], state["profiles"][1]["id"]);
+}
+
+#[test]
+fn failed_rebind_does_not_leave_a_derived_profile() {
+    let f = Fixture::new();
+    f.add("demo", &f.private, &f.git, true);
+    let state_path = f.state.join("state.json");
+    let mut fixture: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    fixture["pairs"][0]["version"] = json!(u64::MAX);
+    let baseline = serde_json::to_vec(&fixture).unwrap();
+    fs::write(&state_path, &baseline).unwrap();
+    let scope = ["--scope=current-pair", "--profile-name=derived"];
+    let preview = scoped_exclude(&f, "preview-exclude", &scope, true);
+    let token = format!(
+        "--expected-review={}",
+        preview["data"]["reviewToken"].as_str().unwrap()
+    );
+    let error = scoped_exclude(
+        &f,
+        "apply-exclude",
+        &[scope[0], scope[1], &token, "--yes"],
+        false,
+    );
+    assert_eq!(error["error"]["code"], "INVALID_STATE");
+    assert_eq!(fs::read(state_path).unwrap(), baseline);
+}
+
 #[test]
 fn read_commands_and_capabilities_do_not_initialize_state() {
     let f = Fixture::new();

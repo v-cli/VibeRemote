@@ -173,6 +173,31 @@ fn execute(cli: Cli) -> Result<Value> {
             ProfileCommand::Show { profile } => {
                 Ok(json!({"profile":service.store.load()?.profile(&profile)?}))
             }
+            ProfileCommand::PreviewExclude {
+                pair,
+                exclude,
+                scope,
+                profile_name,
+            } => {
+                let target = scope.map(|scope| scope.target(profile_name)).transpose()?;
+                Ok(json!(service.preview_exclude(&pair, &exclude, target)?))
+            }
+            ProfileCommand::ApplyExclude {
+                pair,
+                exclude,
+                scope,
+                profile_name,
+                expected_review,
+                ..
+            } => {
+                let target = scope.target(profile_name)?;
+                Ok(json!(service.apply_exclude(
+                    &pair,
+                    &exclude,
+                    &target,
+                    &expected_review
+                )?))
+            }
             ProfileCommand::Set { profile, rules, .. } => {
                 Ok(json!({"profile":service.update_profile(&profile, rules.into())?}))
             }
@@ -200,12 +225,21 @@ fn execute(cli: Cli) -> Result<Value> {
             } => Ok(
                 json!({"plan":service.sync_plan(&pair, direction.into(), !preview)?, "saved":!preview}),
             ),
-            SyncCommand::Show { plan } => Ok(json!({"plan":service.sync_show(&plan)?})),
+            SyncCommand::Show { plan } => {
+                let plan = service.sync_show(&plan)?;
+                Ok(json!({"reviewToken":plan.review_token()?,"plan":plan}))
+            }
             SyncCommand::Plans(args) => args.list(&service, viberemote_core::history::Kind::Sync),
             SyncCommand::PrunePlan(args) => {
                 service.prune_plan(viberemote_core::history::Kind::Sync, &args.plan, args.yes)
             }
-            SyncCommand::Apply { plan, .. } => Ok(json!(service.sync_apply(&plan)?)),
+            SyncCommand::Apply {
+                plan,
+                expected_review,
+                ..
+            } => Ok(json!(
+                service.sync_apply_reviewed(&plan, expected_review.as_deref())?
+            )),
             SyncCommand::Pending => Ok(json!({"pending":service.sync_pending()?})),
             SyncCommand::Inspect { operation } => {
                 Ok(json!({"journal":service.sync_inspect(&operation)?}))
@@ -247,9 +281,43 @@ fn execute(cli: Cli) -> Result<Value> {
                 } => Ok(
                     json!({"account":service.git_account_update(&alias, login.as_deref(), gh_path.as_deref())?}),
                 ),
-                GitAccountCommand::Remove { alias, .. } => {
-                    Ok(json!({"removed":service.git_account_remove(&alias)?}))
+                GitAccountCommand::SavePreview {
+                    alias,
+                    mode,
+                    login,
+                    gh_path,
+                } => service.git_account_save_preview(&alias, mode.into(), &login, &gh_path),
+                GitAccountCommand::SaveReviewed {
+                    alias,
+                    mode,
+                    login,
+                    gh_path,
+                    expected_review,
+                    verify_online,
+                } => {
+                    if !verify_online {
+                        return Err(Error::invalid(
+                            "Reviewed account changes require --verify-online",
+                        ));
+                    }
+                    service.git_account_save_reviewed(
+                        &alias,
+                        mode.into(),
+                        &login,
+                        &gh_path,
+                        &expected_review,
+                    )
                 }
+                GitAccountCommand::RemovePreview { alias } => {
+                    service.git_account_remove_preview(&alias)
+                }
+                GitAccountCommand::Remove {
+                    alias,
+                    expected_review,
+                    ..
+                } => Ok(
+                    json!({"removed":service.git_account_remove_reviewed(&alias, expected_review.as_deref())?}),
+                ),
             },
             GitCommand::IdentityList { online, strict } => {
                 service.git_identity_list_checked(online, strict)
@@ -259,12 +327,48 @@ fn execute(cli: Cli) -> Result<Value> {
                 remote,
                 online,
             } => service.git_account_check(&pair, remote.as_deref(), online),
-            GitCommand::AuthorBind {
-                pair, name, email, ..
-            } => Ok(json!({"author":service.git_author_bind(&pair, &name, &email)?})),
-            GitCommand::AuthorUnbind { pair, .. } => {
-                Ok(json!({"removed":service.git_author_unbind(&pair)?}))
+            GitCommand::RepositoryCheck {
+                pair,
+                remote,
+                direction,
+                account,
+                subject,
+                repository,
+                verify_online,
+            } => {
+                if !verify_online {
+                    return Err(Error::invalid(
+                        "Repository diagnosis requires --verify-online",
+                    ));
+                }
+                service.git_repository_check(
+                    &pair,
+                    &remote,
+                    direction.into(),
+                    &account,
+                    subject,
+                    &repository,
+                )
             }
+            GitCommand::AuthorPreview { pair, name, email } => {
+                service.git_author_review(&pair, name.as_deref().zip(email.as_deref()))
+            }
+            GitCommand::AuthorBind {
+                pair,
+                name,
+                email,
+                expected_review,
+                ..
+            } => Ok(
+                json!({"author":service.git_author_bind_reviewed(&pair, &name, &email, expected_review.as_deref())?}),
+            ),
+            GitCommand::AuthorUnbind {
+                pair,
+                expected_review,
+                ..
+            } => Ok(
+                json!({"removed":service.git_author_unbind_reviewed(&pair,expected_review.as_deref())?}),
+            ),
             GitCommand::AuthorFind { email } => service.git_author_find(&email),
             GitCommand::AttachGithub {
                 pair,
@@ -272,6 +376,12 @@ fn execute(cli: Cli) -> Result<Value> {
                 repository,
                 yes,
             } => service.attach_github(&pair, &owner, &repository, yes),
+            GitCommand::IdentityPreview {
+                pair,
+                remote,
+                direction,
+                account,
+            } => service.git_route_preview(&pair, &remote, direction.into(), account.as_deref()),
             GitCommand::IdentityBind {
                 pair,
                 remote,
@@ -281,14 +391,18 @@ fn execute(cli: Cli) -> Result<Value> {
                 allow_external_auth,
                 ssh_public_key,
                 ssh_known_hosts,
+                expected_review,
+                expected_gh_path,
                 ..
             } => {
                 if let Some(account) = account {
-                    service.git_account_bind(
+                    service.git_account_bind_guarded(
                         &pair,
                         &remote,
                         &account,
                         direction.unwrap_or(BindDirection::Both).routes(),
+                        expected_review.as_deref(),
+                        expected_gh_path.as_deref(),
                     )
                 } else {
                     let reference = identity_ref
@@ -304,15 +418,17 @@ fn execute(cli: Cli) -> Result<Value> {
                 remote,
                 direction,
                 legacy,
+                expected_review,
                 ..
             } => {
                 if legacy {
                     service.git_legacy_unbind(&pair, &remote)
                 } else {
-                    service.git_account_unbind(
+                    service.git_account_unbind_reviewed(
                         &pair,
                         &remote,
                         direction.unwrap_or(BindDirection::Both).routes(),
+                        expected_review.as_deref(),
                     )
                 }
             }

@@ -238,6 +238,32 @@ pub enum ProfileCommand {
     Show {
         profile: String,
     },
+    /// Preview adding one exclude rule and list every Pair using the current profile.
+    PreviewExclude {
+        #[arg(long)]
+        pair: String,
+        #[arg(long)]
+        exclude: String,
+        #[arg(long, value_enum)]
+        scope: Option<ProfileExcludeScope>,
+        #[arg(long, requires = "scope")]
+        profile_name: Option<String>,
+    },
+    /// Apply an explicitly reviewed exclusion; refuse stale or different input.
+    ApplyExclude {
+        #[arg(long)]
+        pair: String,
+        #[arg(long)]
+        exclude: String,
+        #[arg(long, value_enum)]
+        scope: ProfileExcludeScope,
+        #[arg(long)]
+        profile_name: Option<String>,
+        #[arg(long)]
+        expected_review: String,
+        #[arg(long, required = true)]
+        yes: bool,
+    },
     /// Replace ALL custom rules; omitted lists become empty. Built-in safety remains.
     Set {
         profile: String,
@@ -255,6 +281,30 @@ pub enum ProfileCommand {
         #[arg(required = true, num_args = 1..)]
         paths: Vec<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ProfileExcludeScope {
+    CurrentPair,
+    SharedProfile,
+}
+
+impl ProfileExcludeScope {
+    pub fn target(
+        self,
+        profile_name: Option<String>,
+    ) -> viberemote_core::error::Result<viberemote_core::profile_edit::ExcludeTarget> {
+        use viberemote_core::{error::Error, profile_edit::ExcludeTarget};
+        match (self, profile_name) {
+            (Self::CurrentPair, Some(profile_name)) => {
+                Ok(ExcludeTarget::CurrentPair { profile_name })
+            }
+            (Self::SharedProfile, None) => Ok(ExcludeTarget::SharedProfile),
+            _ => Err(Error::invalid(
+                "Specify --profile-name only with --scope current-pair (required for that scope)",
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -323,6 +373,9 @@ pub enum SyncCommand {
         plan: String,
         #[arg(long, required = true)]
         yes: bool,
+        /// Bind the apply to the exact plan returned by sync show.
+        #[arg(long)]
+        expected_review: Option<String>,
     },
     /// Inspect a durable operation journal and its recovery evidence.
     Inspect {
@@ -395,6 +448,34 @@ pub enum GitCommand {
         #[arg(long)]
         online: bool,
     },
+    /// Check GitHub API repository metadata for one existing bound direction. No Git transfer.
+    RepositoryCheck {
+        /// Exact VR Pair ID from the offline identity report.
+        pair: String,
+        #[arg(long)]
+        remote: String,
+        #[arg(long)]
+        direction: EndpointDirection,
+        #[arg(long)]
+        account: String,
+        /// Expected stable GitHub numeric account ID.
+        #[arg(long)]
+        subject: u64,
+        /// Expected GitHub repository target as OWNER/REPO, without a URL or .git suffix.
+        #[arg(long)]
+        repository: String,
+        /// Explicit consent to read the saved login and query GitHub.com.
+        #[arg(long, required = true)]
+        verify_online: bool,
+    },
+    /// Review a default author change locally. Omit both fields to review removal.
+    AuthorPreview {
+        pair: String,
+        #[arg(long, requires = "email")]
+        name: Option<String>,
+        #[arg(long, requires = "name")]
+        email: Option<String>,
+    },
     /// Save the default commit author for this Pair without changing Git config.
     AuthorBind {
         pair: String,
@@ -402,12 +483,16 @@ pub enum GitCommand {
         name: String,
         #[arg(long)]
         email: String,
+        #[arg(long)]
+        expected_review: Option<String>,
         #[arg(long, required = true)]
         yes: bool,
     },
     /// Remove the default author. Future commits require explicit author fields.
     AuthorUnbind {
         pair: String,
+        #[arg(long)]
+        expected_review: Option<String>,
         #[arg(long, required = true)]
         yes: bool,
     },
@@ -428,6 +513,16 @@ pub enum GitCommand {
         #[arg(long)]
         yes: bool,
     },
+    /// Offline review for one Remote and one direction; omit --account to review removal.
+    IdentityPreview {
+        pair: String,
+        #[arg(long)]
+        remote: String,
+        #[arg(long)]
+        direction: EndpointDirection,
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Bind a verified GitHub account, or use a legacy unverified identity reference for other transports.
     IdentityBind {
         pair: String,
@@ -445,6 +540,14 @@ pub enum GitCommand {
         ssh_public_key: Option<PathBuf>,
         #[arg(long)]
         ssh_known_hosts: Option<PathBuf>,
+        #[arg(long, requires_all = ["account", "direction", "verify_online"])]
+        expected_review: Option<String>,
+        /// Explicit permission to verify the reviewed sign-in with GitHub.com; no repository operation.
+        #[arg(long, requires = "expected_review")]
+        verify_online: bool,
+        /// Require the reviewed account to use this approved native gh executable.
+        #[arg(long, requires = "expected_review")]
+        expected_gh_path: Option<PathBuf>,
         #[arg(long, required = true)]
         yes: bool,
     },
@@ -458,6 +561,8 @@ pub enum GitCommand {
         legacy: bool,
         #[arg(long)]
         direction: Option<BindDirection>,
+        #[arg(long, requires = "direction", conflicts_with = "legacy")]
+        expected_review: Option<String>,
         #[arg(long, required = true)]
         yes: bool,
     },
@@ -618,12 +723,56 @@ pub enum GitAccountCommand {
         #[arg(long, required = true)]
         yes: bool,
     },
+    /// Review registration or same-subject update without reading credentials.
+    SavePreview {
+        alias: String,
+        #[arg(long)]
+        mode: AccountSaveMode,
+        #[arg(long)]
+        login: String,
+        #[arg(long)]
+        gh_path: PathBuf,
+    },
+    /// Verify and save exactly the reviewed account registration or update.
+    SaveReviewed {
+        alias: String,
+        #[arg(long)]
+        mode: AccountSaveMode,
+        #[arg(long)]
+        login: String,
+        #[arg(long)]
+        gh_path: PathBuf,
+        #[arg(long)]
+        expected_review: String,
+        #[arg(long, required = true)]
+        verify_online: bool,
+    },
+    /// Review offline removal of an unused account record.
+    RemovePreview {
+        alias: String,
+    },
     /// Remove an unused VR profile; does not log out of gh.
     Remove {
         alias: String,
+        #[arg(long)]
+        expected_review: Option<String>,
         #[arg(long, required = true)]
         yes: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum AccountSaveMode {
+    Add,
+    Update,
+}
+impl From<AccountSaveMode> for viberemote_core::git_write::AccountSaveMode {
+    fn from(mode: AccountSaveMode) -> Self {
+        match mode {
+            AccountSaveMode::Add => Self::Add,
+            AccountSaveMode::Update => Self::Update,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]

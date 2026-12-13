@@ -62,13 +62,18 @@ pub struct Diff {
     pub paths: Vec<String>,
     pub patch: String,
     pub untracked_contents_included: bool,
+    /// Identifies the observed managed files, including untracked files without exposing their contents.
+    pub worktree_review_hash: String,
 }
 
 fn blocked() -> Error {
     Error::blocked("Unsupported or ambiguous local Git identity/routing configuration; inspect with system Git. No configuration values were returned")
 }
 fn hash(value: &str) -> String {
-    blake3::hash(value.as_bytes()).to_hex().to_string()
+    hash_bytes(value.as_bytes())
+}
+fn hash_bytes(value: &[u8]) -> String {
+    blake3::hash(value).to_hex().to_string()
 }
 
 // No URL is printed or stored by this API. Only conventional, credential-free
@@ -339,12 +344,23 @@ impl Service {
         if git != after {
             return Err(io::stale());
         }
+        let reviewed_files: Vec<_> = requested
+            .iter()
+            .map(|path| (path, git.files.get(path)))
+            .collect();
+        let review = serde_json::to_vec(&(git.root_identity, reviewed_files)).map_err(|_| {
+            Error::new(
+                ErrorCode::InvalidState,
+                "Could not encode Git review fingerprints",
+            )
+        })?;
         Ok(Diff {
             identity: before,
             cached,
             paths: requested.to_vec(),
             patch,
             untracked_contents_included: false,
+            worktree_review_hash: hash_bytes(&review),
         })
     }
 }
